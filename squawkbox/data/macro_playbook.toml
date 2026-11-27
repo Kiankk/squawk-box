@@ -22,7 +22,13 @@
 version = 1
 default_window_min = 30
 
+# A headline about a non-US economy gets no card from the themes marked `us_only` (their legs are US assets) unless it also
+# names the US. Non-US central banks and data are left to the LLM path.
+foreign_markers = '''\b(?:ecb|lagarde|bank\s+of\s+england|boe|bailey|bank\s+of\s+japan|boj|ueda|bank\s+of\s+canada|boc|macklem|rba|reserve\s+bank\s+of\s+(?:australia|new\s+zealand)|rbnz|snb|swiss\s+national|pboc|riksbank|norges|eurozone|euro\s+area|euro\s+zone|uk|u\.k\.|britain|british|japan|japanese|canada|canadian|australia|australian|new\s+zealand|germany|german|france|french|italy|italian|china|chinese|india|indian|turkey|brazil|mexico|mexican|russia|south\s+africa|sterling|loonie|aussie|yen|franc)\b'''
+us_markers = '''\b(?:fed|federal\s+reserve|fomc|powell|waller|bowman|williams|u\.s\.|us|usa|united\s+states|american|america|treasury|treasuries|u\.s\.\s+dollar|dxy|greenback|wall\s+street|nfp|bls|white\s+house|trump|s&p|nasdaq|dow)\b'''
+
 [themes.monetary_policy]
+us_only = true
 label = "Monetary policy"
 pos_name = "hawkish"
 neg_name = "dovish"
@@ -42,6 +48,7 @@ legs = [
 ]
 
 [themes.inflation_data]
+us_only = true
 label = "Inflation news"
 pos_name = "hot"
 neg_name = "cool"
@@ -61,6 +68,7 @@ legs = [
 ]
 
 [themes.growth_data]
+us_only = true
 label = "Growth and labour data"
 pos_name = "strong"
 neg_name = "weak"
@@ -255,7 +263,7 @@ id = "geo-escalate"
 theme = "geopolitical"
 pole = "pos"
 categories = ["GEO_RISK", "BREAKING"]
-pattern = '''\b(?:missiles?|air\s?strikes?|strikes?\s+(?:on|against)|invad\w+|declares?\s+war|attacks?\s+(?:on|against)|troops?\s+(?:cross\w*|enter\w*|mass\w*)|nuclear\s+(?:test|threat|launch|weapons?)|blockade|escalat\w+|retaliat\w+|military\s+strikes?|drone\s+(?:attack|strike)s?|shelling)\b'''
+pattern = '''\b(?:missiles?|air\s?strikes?|strikes?\s+(?:on|against)|invad\w+|declares?\s+war\s+(?:on|against)\s+(?:russia|ukraine|iran|israel|china|taiwan|north\s+korea|the\s+u\.?s\.?|nato)|attacks?\s+(?:on|against)\s+(?:\w+\s+){0,2}?(?:israel|iran|ukraine|russia|taiwan|nato|us\s+forces|u\.s\.\s+forces|saudi|tanker|embassy)|troops?\s+(?:cross\w*|enter\w*|mass\w*)|nuclear\s+(?:test|threat|launch)|blockade|escalat\w+|retaliat\w+|military\s+strikes?|drone\s+(?:attack|strike)s?|shelling)\b'''
 
 [[triggers]]
 id = "trade-relief"

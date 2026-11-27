@@ -94,6 +94,7 @@ read from the environment are edited in the file.
 |---|---|---|
 | `SQUAWK_CARDS` | `1` | `0` switches signal cards off (no cards, no conflict or invalidation tracking). |
 | `SQUAWK_CARD_MIN_CONFIDENCE` | `0.60` | LLM cards below this confidence are dropped. Release and rules cards carry their own heuristic confidence. |
+| `SQUAWK_CARD_RULES_MIN_RELIABILITY` | `0.60` | A playbook (rules) card needs a source at least this reliable, or two confirming sources: the playbook is crude, so weak unconfirmed sources are ignored. |
 | `SQUAWK_CARD_INVALIDATION_WINDOW_MIN` | `30` | A retraction, denial or contradicting headline inside this window after the card marks it `invalidated`. Later ones are ordinary news. |
 | `SQUAWK_CARD_CONFLICT_WINDOW_MIN` | `60` | Cards created within this many minutes of each other that take opposite directions on the same asset are listed in each other's `conflicts`. |
 

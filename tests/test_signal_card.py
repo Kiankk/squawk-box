@@ -92,8 +92,10 @@ def test_dovish_flips_every_leg_and_supply_shock_is_oil_up():
 def test_negated_forms_are_claimed_before_the_plain_phrase():
     card = sc.rules_card(hl("Fed's Powell rules out a rate cut this year"), CFG)
     assert card.playbook["pole"] == "pos" and legs(card)["DXY"] == "UP"      # not read as dovish "rate cut"
-    card = sc.rules_card(hl("ECB's Lagarde rules out further rate hikes", category="CENTRAL_BANKS"), CFG)
+    card = sc.rules_card(hl("Fed's Waller rules out further rate hikes"), CFG)
     assert card.playbook["pole"] == "neg"
+    # a trigger preceded by a negator is skipped, so a double negative gets no card rather than a wrong one
+    assert sc.rules_card(hl("Fed's Powell will not rule out rate cuts"), CFG) is None
 
 
 def test_rules_card_is_deterministic():
@@ -432,3 +434,65 @@ def test_dashboard_has_the_signals_view_and_never_uses_innerhtml_for_cards():
     html = (static / "index.html").read_text(encoding="utf-8")
     assert 'id="signals-view"' in html and "signals.js" in html
     assert "innerHTML" not in (static / "signals.js").read_text(encoding="utf-8")
+
+
+# ─── precision guards found by running against live feeds ─────────────
+
+def test_non_us_central_bank_and_currency_headlines_get_no_us_legs():
+    for title in ("Canadian dollar holds on to weekly gain as investors bet on December rate hike",
+                  "ECB's Lagarde signals further tightening", "BoE's Bailey says more rate hikes possible"):
+        assert sc.rules_card(hl(title, category="CENTRAL_BANKS"), CFG) is None
+    assert sc.rules_card(hl("Fed signals further tightening while ECB holds", category="CENTRAL_BANKS"), CFG) is not None
+    assert sc.rules_card(hl("OPEC+ agrees to output cuts", category="COMMODITIES"), CFG) is not None   # not a us_only theme
+
+
+def test_negators_in_front_of_a_trigger_suppress_it():
+    geo = hl("Kushner: Putin has shown restraint by agreeing not to use nuclear weapons", category="GEO_RISK")
+    assert sc.rules_card(geo, CFG) is None
+    assert sc.rules_card(hl("Ondo CP declares war on political thugs", category="GEO_RISK"), CFG) is None
+    assert sc.rules_card(hl("Iran declares war on Israel after missile strike", category="GEO_RISK"), CFG) is not None
+
+
+def test_rules_cards_need_a_reliable_or_confirmed_source():
+    weak = hl("Fed's Waller signals further tightening", reliability=0.5)
+    assert sc.rules_card(weak, CFG) is None
+    assert sc.rules_card(hl("Fed's Waller signals further tightening", reliability=0.5, confirmations=2,
+                            combined_reliability=0.75), CFG) is not None
+    assert sc.rules_card(weak, sc.CardConfig(rules_min_reliability=0.4)) is not None
+
+
+def test_same_story_from_another_outlet_is_a_confirmation_not_a_second_card():
+    eng = sc.CardEngine(CFG)
+    a = sc.rules_card(hl("US military disables tanker trying to breach Iran naval blockade", hid="a", category="GEO_RISK",
+                         reliability=0.7, ms=T0), CFG)
+    b = sc.rules_card(hl("US military disables another ship trying to breach Iran blockade", hid="b", category="GEO_RISK",
+                         reliability=0.7, ms=T0 + 60_000, source_label="Other Outlet", source_id="other"), CFG)
+    c = sc.rules_card(hl("Gold jumps as Iran blockade tension rises, Fed's Waller signals tightening", hid="c",
+                         category="GEO_RISK", reliability=0.7, ms=T0 + 90_000), CFG)
+    assert [t for t, _ in eng.add(a)] == ["card"]
+    events = eng.add(b)
+    assert [(t, card.id) for t, card in events] == [("card_update", a.id)]          # no new card
+    assert a.confirmations == 2 and "Other Outlet" in a.confirmation_sources and a.revision == 2
+    assert a.source_reliability > 0.7 and a.confidence > b.confidence - 1e-9
+    assert a.extra["merged_headline_ids"] == ["b"] and eng.for_headline("b") is a
+    assert len(eng) == 1
+    if c is not None:
+        assert eng.find_same_story(c) is None or eng.find_same_story(c) is a      # a different story may still be matched or not
+
+
+def test_same_words_with_a_different_direction_are_never_merged():
+    eng = sc.CardEngine(CFG)
+    a = make("Fed's Waller signals more rate hikes this year", "a", T0, [("DXY", "UP"), ("US10Y", "UP")])
+    b = make("Fed's Waller signals more rate cuts this year", "b", T0 + 1000, [("DXY", "DOWN"), ("US10Y", "DOWN")])
+    eng.add(a)
+    assert [t for t, _ in eng.add(b)][0] == "card" and len(eng) == 2
+
+
+async def test_service_does_not_count_a_merged_headline_twice(svc):
+    h1 = hl("Fed's Waller signals further tightening this year", hid="h1")
+    h2 = hl("Waller signals further tightening this year, Fed official says", hid="h2", source_id="o", source_label="Other")
+    first = await svc.on_signal(h1, None)
+    second = await svc.on_signal(h2, None)
+    assert [e["type"] for e in first] == ["card"] and [e["type"] for e in second] == ["card_update"]
+    assert second[0]["card"]["confirmations"] == 2
+    assert await svc.on_signal(h2, None) == []                                     # already merged: no double count

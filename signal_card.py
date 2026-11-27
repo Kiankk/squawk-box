@@ -68,6 +68,7 @@ def _env_float(name: str, default: float) -> float:
 class CardConfig:
     enabled: bool = True
     min_confidence: float = 0.60          # LLM cards below this are dropped
+    rules_min_reliability: float = 0.60   # a rules card needs a source this reliable, or two confirmations
     invalidation_window_min: float = 30.0
     conflict_window_min: float = 60.0
 
@@ -76,6 +77,7 @@ class CardConfig:
         return cls(
             enabled=os.getenv("SQUAWK_CARDS", "1").strip().lower() not in ("0", "false", "no", "off"),
             min_confidence=max(0.0, min(1.0, _env_float("SQUAWK_CARD_MIN_CONFIDENCE", 0.60))),
+            rules_min_reliability=max(0.0, min(1.0, _env_float("SQUAWK_CARD_RULES_MIN_RELIABILITY", 0.60))),
             invalidation_window_min=max(1.0, _env_float("SQUAWK_CARD_INVALIDATION_WINDOW_MIN", 30.0)),
             conflict_window_min=max(1.0, _env_float("SQUAWK_CARD_CONFLICT_WINDOW_MIN", 60.0)),
         )
@@ -181,6 +183,7 @@ class Theme:
     neg_why: str
     invalidation: str
     legs: List[dict]
+    us_only: bool = False           # legs are US assets: refused for a headline about a non-US economy
 
 
 @dataclass
@@ -217,13 +220,15 @@ class Playbook:
             self.themes[name] = Theme(
                 name=name, label=t["label"], pos_name=t["pos_name"], neg_name=t["neg_name"], horizon=t["horizon"],
                 base_confidence=float(t["base_confidence"]), pos_why=t["pos_why"], neg_why=t["neg_why"],
-                invalidation=t["invalidation"], legs=legs)
+                invalidation=t["invalidation"], legs=legs, us_only=bool(t.get("us_only", False)))
         self.triggers: List[Trigger] = []
         for t in data.get("triggers") or []:
             if t["theme"] not in self.themes or t["pole"] not in ("pos", "neg"):
                 raise ValueError(f"playbook trigger {t.get('id')}: unknown theme or pole")
             self.triggers.append(Trigger(t["id"], t["theme"], t["pole"], tuple(t.get("categories") or ()),
                                          re.compile(t["pattern"], re.I)))
+        self.foreign_rx = re.compile(data["foreign_markers"], re.I) if data.get("foreign_markers") else None
+        self.us_rx = re.compile(data["us_markers"], re.I) if data.get("us_markers") else None
         self.sectors = [SectorRule(s["name"], s["etf"], re.compile(s["pattern"], re.I))
                         for s in data.get("sectors") or []]
 
@@ -247,14 +252,20 @@ class Playbook:
         cats = set(categories)
         claimed: List[Tuple[int, int]] = []
         out: Dict[str, dict] = {}
+        text = text or ""
+        non_us = bool(self.foreign_rx and self.foreign_rx.search(text) and not (self.us_rx and self.us_rx.search(text)))
         for trig in self.triggers:
             if trig.categories and not (cats & set(trig.categories)):
                 continue
+            if non_us and self.themes[trig.theme].us_only:
+                continue
             new_spans = []
-            for m in trig.rx.finditer(text or ""):
+            for m in trig.rx.finditer(text):
                 span = m.span()
                 if any(a <= span[0] and span[1] <= b for a, b in claimed):
                     continue
+                if _NEGATED_BEFORE.search(text[max(0, span[0] - 28):span[0]]):
+                    continue                              # "agrees not to use nuclear weapons" is not an escalation
                 new_spans.append(span)
             if new_spans:
                 claimed.extend(new_spans)
@@ -268,6 +279,10 @@ class Playbook:
 
 
 _playbook: Optional[Playbook] = None
+
+
+_NEGATED_BEFORE = re.compile(
+    r"\b(?:not|never|no\s+longer|without|unlikely\s+to|(?:won|don|doesn|didn|isn|aren|wouldn|can)['\u2019]?t|cannot)\s+(?:\w+\s+){0,2}$", re.I)
 
 
 def get_playbook() -> Playbook:
@@ -451,6 +466,9 @@ def rules_card(h, cfg: Optional[CardConfig] = None, playbook: Optional[Playbook]
     title = getattr(h, "title", "") or ""
     if has_retraction_marker(title):
         return None
+    reliability = float(getattr(h, "combined_reliability", 0) or getattr(h, "reliability", 0) or 0)
+    if reliability < cfg.rules_min_reliability and int(getattr(h, "confirmations", 1) or 1) < 2:
+        return None                    # the playbook is crude: do not act on a weak, unconfirmed source
     cats = set(filters.match_categories(title))
     if getattr(h, "category", None):
         cats.add(h.category)
@@ -608,7 +626,7 @@ class CardEngine:
         if not headline_id:
             return None
         for c in self._cards.values():
-            if c.headline_id == headline_id:
+            if c.headline_id == headline_id or headline_id in c.extra.get("merged_headline_ids", ()):
                 return c
         return None
 
@@ -623,7 +641,15 @@ class CardEngine:
             self._cards.popitem(last=False)
 
     def add(self, card: SignalCard) -> List[Event]:
-        """Register a new card. Returns the events to publish: the card, then every earlier card whose conflicts changed."""
+        """
+        Register a new card. Returns the events to publish: the card, then every earlier card whose conflicts changed.
+        A card about a story an active card already covers (same direction on the same assets, same names) is not a new
+        card: it is counted as a confirmation of the earlier one and only that card's update is returned.
+        """
+        same = self.find_same_story(card)
+        if same is not None:
+            self.merge_confirmation(same, card)
+            return [("card_update", same)]
         events: List[Event] = []
         window = self.cfg.conflict_window_min * 60_000.0
         mine = {l["asset"]: l for l in card.assets if l["direction"] in _FLIP}
@@ -651,6 +677,49 @@ class CardEngine:
         events.append(("card", card))
         events.extend(("card_update", c) for c in touched.values())
         return events
+
+    def find_same_story(self, card: SignalCard) -> Optional[SignalCard]:
+        """An active card in the conflict window that says the same thing about the same story, or None."""
+        if card.origin == "data_release":
+            return None                                # releases are deduplicated by figure (surprise.ReleaseDeduper)
+        window = self.cfg.conflict_window_min * 60_000.0
+        mine = {l["asset"]: l["direction"] for l in card.assets if l["direction"] in _FLIP}
+        if not mine:
+            return None
+        for other in self._cards.values():
+            if other.status != "active" or other.origin == "data_release" or other.id == card.id:
+                continue
+            if abs(card.created_ms - other.created_ms) > window:
+                continue
+            theirs = {l["asset"]: l["direction"] for l in other.assets if l["direction"] in _FLIP}
+            shared = set(mine) & set(theirs)
+            if not shared or any(mine[a] != theirs[a] for a in shared):
+                continue
+            if len(shared) < min(len(mine), len(theirs)) * 0.6:
+                continue
+            containment, names = story_overlap(card.headline, other.headline)
+            if containment >= 0.5 and names >= 2:
+                return other
+        return None
+
+    @staticmethod
+    def merge_confirmation(into: SignalCard, dup: SignalCard) -> None:
+        sources = into.extra.setdefault("merged", [])
+        label = dup.source_label or dup.source
+        if dup.headline_id:
+            into.extra.setdefault("merged_headline_ids", []).append(dup.headline_id)
+        if label and label not in into.confirmation_sources and label != into.source_label:
+            into.confirmation_sources.append(label)
+        into.confirmations = max(into.confirmations, 1) + 1
+        into.source_reliability = round(dedup.combined_reliability([into.source_reliability, dup.source_reliability]), 4)
+        sources.append({"headline": dup.headline, "source": label, "url": dup.url, "created_ms": dup.created_ms})
+        del sources[:-10]
+        if into.origin == "rules" and into.playbook:
+            theme = get_playbook().themes.get(into.playbook["theme"])
+            if theme:
+                into.confidence = max(into.confidence, rules_confidence_card(
+                    theme.base_confidence, into.confirmations, into.source_reliability))
+        into.revision += 1
 
     def process_headline(self, title: str, headline_id: Optional[str], source_label: str, reliability: float,
                          now_ms: Optional[float] = None) -> List[Event]:
