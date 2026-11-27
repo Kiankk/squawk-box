@@ -1,0 +1,71 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [2.2.0]
+
+### Added
+
+- **Pluggable LLM providers.** `LLM_PROVIDER=ollama` (default) or `openai_compatible` with
+  `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, built on aiohttp. Works with OpenAI, OpenRouter, LM Studio,
+  vLLM and any other `/chat/completions` endpoint.
+- **Rules-based fallback signal.** When the LLM is unreachable the engine emits a deterministic signal from the
+  filters' sentiment and impact scores, flagged `signal_source="rules_fallback"` and capped at
+  `RULES_FALLBACK_MAX_CONFIDENCE` (0.70, below the 0.75 trading threshold) so it is shown but not traded.
+  `LLM_FALLBACK=0` turns it off. The signal origin is stored in a new `signals.signal_source` column (added to
+  existing databases automatically).
+- **Alert webhooks** (`notifier.py`): Discord, Slack and Telegram bot messages for signals and trades, with
+  confidence and priority thresholds, a per-channel rate limit, retries with exponential backoff and a bounded
+  fire-and-forget queue that cannot block trading.
+- **Backtesting harness** (`python -m backtest`): replays headlines through the live filters, risk gates and
+  stop/target maths with next-bar-open fills, fees, slippage and a stop-first rule for ambiguous bars. Reports
+  win rate, profit factor, expectancy, drawdown, Sharpe and per-category/per-source breakdowns as console text,
+  CSV, JSON and a self-contained HTML report. `python -m backtest.export` turns `trading.db` into a replay file.
+  Ships with a clearly labelled synthetic sample dataset.
+- **Binance executor.** `BinanceExecutor` now places orders through ccxt on Binance USD-M futures: testnet by
+  default, reduce-only exits, exchange-side stop-loss and take-profit orders, precision and minimum-notional
+  handling, startup reconciliation of positions and stale trade rows, and no exceptions escaping the trading loop.
+- **Packaging.** `Dockerfile` (slim, non-root, `HEALTHCHECK` on `/api/health`), `docker-compose.yml` with an
+  optional bundled Ollama, `Makefile`, `pyproject.toml` metadata with a `squawkbox` console script, and
+  `python -m squawkbox doctor` for first-run diagnostics.
+- `SQUAWK_DB_PATH` to place the database on a mounted volume.
+- Trading mode `TESTNET` alongside `PAPER` and `LIVE` in the API and dashboard.
+- Documentation: `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/BACKTESTING.md`.
+
+### Changed
+
+- `SignalManager` accepts an injectable clock and a `persist` flag; `compute_sl_tp` and `ratchet_trailing_stop`
+  were extracted from `PaperExecutor` so the backtester reuses them. Live behaviour is unchanged.
+- `EXECUTOR=binance` now selects the Binance executor on the testnet (it previously always fell back to paper
+  because `PAPER_MODE` was hard-coded). Without API keys it still falls back to paper and logs an error.
+- `/api/health` reports the active LLM provider under `llm` (the `ollama` key is kept for compatibility and
+  reflects whichever provider is active).
+- `MAX_DAILY_LOSS_USD` and `MAX_DAILY_LOSS_PCT` can be set from the environment.
+
+### Fixed
+
+- **The daily loss circuit breaker survived no restart.** Daily P&L and trade count are now persisted per UTC
+  day in a `risk_state` table, restored at startup and reset at the UTC day rollover.
+- **`MAX_DAILY_LOSS_PCT` was defined but never used.** The effective limit is now the tighter of the USD limit
+  and the percentage of the day's starting equity.
+- **The dashboard assumed 10,000 starting equity.** `starting_equity` is now part of `/api/trading/status` and
+  the `position_update` WebSocket event, and the total P&L tile uses it.
+
+## [2.1.0]
+
+### Added
+
+- Source registry with per-source health, backoff and conditional GET.
+- Cross-source fuzzy dedup with multi-source confirmations and combined reliability.
+- Smarter filters: more categories, a noise gate and an impact score.
+- API hardening: key auth for mutating endpoints, `/api/health`, locked-down CORS, graceful shutdown.
+- Offline test suite and GitHub Actions CI (Python 3.11 and 3.12).
+
+## [2.0.0]
+
+### Added
+
+- LLM-driven trading pipeline (Ollama), risk-managed paper executor, trailing stops, SQLite persistence and the
+  trading dashboard.

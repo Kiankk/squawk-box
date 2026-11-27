@@ -1,0 +1,157 @@
+# Configuration
+
+Everything is configured through environment variables (loaded from `.env` by `python-dotenv`; copy
+`.env.example`) plus the constants at the top of `trading_config.py`. Run `python -m squawkbox doctor`
+to validate the result.
+
+Precedence: real environment variables win over `.env`. Values in `trading_config.py` that are not
+read from the environment are edited in the file.
+
+## Environment variables
+
+### Server and API
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SQUAWK_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` in Docker). |
+| `SQUAWK_PORT` | `8000` | Bind port. |
+| `SQUAWK_API_KEY` | empty | When set, mutating endpoints (`/api/trading/toggle`, `/close-all`, `/close/{id}`) require header `X-API-Key`. When empty they only accept requests from localhost. Set it before exposing the server. |
+| `SQUAWK_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated allowed browser origins. |
+| `SQUAWK_DB_PATH` | `trading.db` next to `trading_config.py` | SQLite file. Docker sets `/data/trading.db`. |
+
+### LLM
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LLM_PROVIDER` | `ollama` | `ollama` or `openai_compatible`. |
+| `OLLAMA_URL` | `http://localhost:11434` | Ollama base URL (provider `ollama`). |
+| `OLLAMA_MODEL` | `deepseek-r1:14b` | Model tag; `ollama pull <model>` first. |
+| `LLM_BASE_URL` | empty | OpenAI-style base URL including the version path, e.g. `https://api.openai.com/v1`, `http://localhost:1234/v1`. Required for `openai_compatible`. |
+| `LLM_API_KEY` | empty | Sent as `Authorization: Bearer`. Optional for local servers. |
+| `LLM_MODEL` | empty | Model id for `openai_compatible`. Required. |
+| `LLM_MAX_TOKENS` | `1024` | `max_tokens` for `openai_compatible` requests. |
+| `LLM_FALLBACK` | `1` | `0` disables the rules-based fallback: no signals while the LLM is down. |
+| `RULES_FALLBACK_MAX_CONFIDENCE` | `0.70` | Confidence cap for `rules_fallback` signals. Below `MIN_CONFIDENCE` (0.75) they are informational only. |
+
+### Execution
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EXECUTOR` | `paper` | `paper` (simulated) or `binance` (ccxt, USD-M futures). Without API keys `binance` falls back to paper. |
+| `BINANCE_API_KEY` | empty | Binance futures API key (testnet key unless live is confirmed). |
+| `BINANCE_SECRET` | empty | Matching secret. |
+| `BINANCE_LIVE_CONFIRM` | empty | Must equal `I_UNDERSTAND_THE_RISK` **and** `EXECUTOR=binance` for real-money trading. Anything else keeps the testnet. |
+| `MAX_DAILY_LOSS_USD` | `500` | Daily loss circuit breaker in dollars. `0` disables this leg. |
+| `MAX_DAILY_LOSS_PCT` | `5` | Daily loss circuit breaker as a percent of the day's starting equity. `0` disables this leg. The effective limit is the **tighter** of the two. |
+
+### Alerts
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DISCORD_WEBHOOK_URL` | empty | Discord channel webhook. |
+| `SLACK_WEBHOOK_URL` | empty | Slack incoming webhook. |
+| `TELEGRAM_BOT_TOKEN` | empty | Bot token from @BotFather (HTTP Bot API; unrelated to the Telethon user session). |
+| `TELEGRAM_CHAT_ID` | empty | Target chat/channel id. Both bot variables are required. |
+| `NOTIFY_MIN_CONFIDENCE` | `0.75` | Signals below this are not alerted (trade-open alerts use the signal's confidence). |
+| `NOTIFY_MIN_PRIORITY` | `2` | Minimum filter priority (0-3) for signal alerts. |
+| `NOTIFY_TRADES` | `1` | `0` disables trade open/close alerts. |
+| `NOTIFY_RATE_PER_MIN` | `20` | Per-channel token bucket; excess alerts are skipped and counted. |
+| `NOTIFY_MAX_RETRIES` | `3` | Retries after the first attempt (network errors, HTTP 5xx and 429). |
+| `NOTIFY_BACKOFF_SEC` | `1.0` | Base delay, doubled each retry. |
+| `NOTIFY_QUEUE_SIZE` | `100` | Pending alerts; the oldest is dropped when full. |
+
+### Ingestion
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SQUAWK_DISABLED_SOURCES` | empty | Comma-separated source ids to switch off (see `GET /api/sources`). |
+| `SQUAWK_CONTACT` | `squawkbox@example.com` | Contact string in the User-Agent for hosts that require one (SEC EDGAR). Set your own. |
+| `SQUAWK_DEDUP_THRESHOLD` | `0.62` | Similarity (0-1) above which two headlines are the same story. |
+| `SQUAWK_DEDUP_WINDOW_SEC` | `600` | Rolling window for cross-source dedup. |
+| `SQUAWK_MAX_ITEM_AGE_MIN` | `180` | Feed items older than this are ignored. |
+| `TG_API_ID`, `TG_API_HASH` | empty | Telegram user-session ingester (optional; needs both, from my.telegram.org). |
+| `TG_SESSION` | `terminal_session` | Telethon session file name. |
+
+## `trading_config.py` constants
+
+Edit the file to change these.
+
+### Signal thresholds
+
+| Constant | Default | Meaning |
+|---|---|---|
+| `TRADING_ENABLED` | `True` | Master switch at boot (also toggled from the dashboard). |
+| `MIN_CONFIDENCE` | `0.75` | Signals below this are rejected. |
+| `HIGH_CONFIDENCE` | `0.85` | Confidence at or above gets the `medium` position tier. |
+| `ULTRA_CONFIDENCE` | `0.93` | Confidence at or above gets the `large` position tier. |
+| `MIN_PRIORITY_FOR_TRADING` | `2` | Headlines below this filter priority are not sent to the LLM. |
+
+### Risk
+
+| Constant | Default | Meaning |
+|---|---|---|
+| `MAX_OPEN_POSITIONS` | `3` | Simultaneous open trades. |
+| `MAX_DAILY_TRADES` | `15` | Trades opened per UTC day. |
+| `POSITION_SIZE_TIERS` | small 0.30, medium 0.60, large 1.00 | Fraction of the instrument's `max_position_usd`. |
+| `DEFAULT_STOP_LOSS_PCT` | `0.5` | Used when an instrument has no `stop_loss_pct` (also for adopted exchange positions). |
+| `DEFAULT_TAKE_PROFIT_RATIO` | `2.0` | Target distance = stop distance x ratio. |
+| `ENABLE_TRAILING_STOP` | `True` | Ratchet the stop behind the best price. |
+| `TRAILING_STOP_ACTIVATION_PCT` | `0.3` | Profit needed before trailing starts. |
+| `TRAILING_STOP_DISTANCE_PCT` | `0.2` | Distance of the trailing stop from the best price. |
+| `MAX_TRADE_DURATION_SEC` | `3600` | Positions are closed after this long. |
+| `COOLDOWN_PER_INSTRUMENT_SEC` | `120` | Minimum gap between trades on one instrument. |
+| `COOLDOWN_AFTER_LOSS_SEC` | `180` | Global pause after a losing close. |
+| `CONFLICTING_SIGNAL_WINDOW_SEC` | `20` | Opposite signals on one instrument within this window cancel each other. |
+| `LLM_REPROBE_SEC` | `15` | Minimum interval between LLM health probes while it is down. |
+
+Not configurable: the per-instrument signal throttle (300 s, `SignalManager._signal_throttle_sec`).
+`TRADE_DURATION_CHECK_SEC`, `LOG_TRADES_TO_FILE` and `TRADE_LOG_PATH` exist in the file but are not
+currently read by any code.
+
+### LLM runtime
+
+| Constant | Default | Meaning |
+|---|---|---|
+| `OLLAMA_TIMEOUT` | `60` | Seconds per LLM request (applies to every provider). |
+| `OLLAMA_MAX_CONCURRENT` | `2` | Parallel LLM calls. |
+
+### Instruments
+
+`PAPER_STARTING_EQUITY` (`10000.0`) is the paper account's starting balance. `INSTRUMENT_CONFIG` maps
+an instrument to its sizing and stop:
+
+| Instrument | Symbol | `max_position_usd` | `stop_loss_pct` |
+|---|---|---|---|
+| BTC | BTCUSDT | 2000 | 2.0 |
+| ETH | ETHUSDT | 1500 | 2.5 |
+| NQ | NQ | 3000 | 1.0 |
+| ES | ES | 3000 | 0.8 |
+| GOLD | XAUUSD | 1500 | 1.5 |
+| OIL | CL | 1000 | 2.0 |
+| SPY | SPY | 2000 | 1.0 |
+| DXY | DX | 1000 | 0.5 |
+
+Magnitude adjusts stop and target: `LARGE` x1.5, `SMALL` x0.7. An entry may add `"ccxt_symbol"` to opt an
+instrument into `BinanceExecutor`; by default only BTC (`BTC/USDT:USDT`) and ETH (`ETH/USDT:USDT`) trade there.
+
+## Where state lives
+
+| What | Where |
+|---|---|
+| Signals, trades, equity snapshots | SQLite at `SQUAWK_DB_PATH` |
+| Daily P&L and trade count (circuit breaker) | `risk_state` table, one row per UTC day |
+| Source health, dedup state, LLM cache | Memory (rebuilt on restart) |
+| Generated speech clips | `static/audio/` |
+| Secrets | `.env` (git-ignored) or the process environment |
+
+## Command line
+
+| Command | Purpose |
+|---|---|
+| `python -m squawkbox run` | Start the server. |
+| `python -m squawkbox doctor [--offline] [--all-feeds] [--json]` | Validate configuration and connectivity; exit code 1 on failure. |
+| `python -m squawkbox backtest ...` | See [BACKTESTING.md](BACKTESTING.md). |
+| `python -m squawkbox export ...` | Dump `trading.db` signals to the replay format. |
+| `python -m squawkbox healthcheck` | Exit 0 when `/api/health` answers 200 (Docker `HEALTHCHECK`). |
+| `squawkbox ...` | Same commands after `pip install -e .`. |
+| `make run`, `make doctor`, `make check`, `make docker-up` | Shortcuts (`make help`). |

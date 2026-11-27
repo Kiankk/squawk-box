@@ -1,0 +1,177 @@
+# Architecture
+
+Squawk Box turns a firehose of financial headlines into a small number of risk-checked trade
+decisions, and shows all of it live in a browser dashboard. This page describes how the pieces fit
+together and which guarantees each stage makes.
+
+## Data flow
+
+```mermaid
+flowchart LR
+    subgraph Sources
+        RSS["RSS / Atom registry<br/>(sources.py, ~30 feeds)"]
+        SEC["SEC EDGAR"]
+        TG["Telegram channels<br/>(optional, Telethon)"]
+    end
+
+    RSS --> ING
+    SEC --> ING
+    TG --> ING
+
+    subgraph Ingestion["ingestion.py"]
+        ING["poll + backoff + health"] --> DEDUP["cross-source fuzzy dedup<br/>(dedup.py) -> confirmations"]
+        DEDUP --> FILT["filters.py<br/>category, sentiment, impact"]
+    end
+
+    FILT --> HQ[(headline_queue)]
+    FILT --> TQ[(trading_queue)]
+
+    HQ --> DISP["dispatcher"] --> WS["WebSocket /ws<br/>dashboard"]
+    DISP --> TTS["tts_engine<br/>audio squawk"]
+
+    TQ --> TD["trading_dispatcher<br/>priority gate"]
+    TD --> LLM["llm_engine.py"]
+
+    subgraph Providers["llm_providers.py"]
+        OLL["Ollama (default)"]
+        OAI["OpenAI-compatible<br/>/chat/completions"]
+    end
+    LLM --> OLL
+    LLM --> OAI
+    LLM -. "LLM unreachable" .-> RULES["rules_signal.py<br/>signal_source=rules_fallback<br/>confidence capped"]
+
+    LLM --> SM
+    RULES --> SM
+
+    subgraph Risk["signal_manager.py (risk gates)"]
+        SM["kill switch, confidence, daily loss,<br/>daily trades, open positions,<br/>cooldowns, throttle, conflicts"]
+    end
+    SM --> SQ[(signal_queue)]
+    SM <--> RS[("risk_state<br/>(SQLite, per UTC day)")]
+
+    SQ --> EL["execution_loop"]
+    EL --> EX{{"executor.py"}}
+    EX --> PAPER["PaperExecutor<br/>(simulated)"]
+    EX --> BIN["BinanceExecutor<br/>(ccxt, testnet by default)"]
+    PAPER --> DB[("trading.db<br/>signals, trades,<br/>equity, risk_state")]
+    BIN --> DB
+    MON["price_monitor_loop<br/>SL / TP / trailing / duration"] --> EX
+
+    EX -- "trade events" --> WS
+    EX -- "trade events" --> NOTI
+    SM -- "signals" --> NOTI["notifier.py<br/>bounded queue, rate limit, retries"]
+    NOTI --> HOOKS["Discord / Slack /<br/>Telegram bot"]
+
+    DB -. "python -m backtest.export" .-> BT
+    subgraph Backtest["backtest/ (offline)"]
+        BT["replay engine<br/>reuses filters, rules_signal,<br/>SignalManager, SL/TP helpers"]
+    end
+```
+
+## Modules
+
+| Module | Responsibility |
+|---|---|
+| `sources.py` | Registry of feeds: id, URL, poll interval, reliability (0-1), category hint. Individual sources can be disabled with `SQUAWK_DISABLED_SOURCES`. |
+| `ingestion.py` | Polls each source on its own loop with conditional GET, exponential backoff and per-source health (`/api/sources`). Emits `Headline` objects. |
+| `dedup.py` | Cross-source fuzzy matching. A headline reported by several outlets is emitted once and gains `confirmations`, `confirmation_sources` and a noisy-OR `combined_reliability`. |
+| `filters.py` | Keyword/regex categories (Fed, macro, geo, crypto, ...), a noise gate for listicles and opinion, a negation-aware sentiment score and a 0-100 impact score. |
+| `llm_providers.py` | `OllamaProvider` and `OpenAICompatibleProvider`: health probe + "prompt in, text out". Selected by `LLM_PROVIDER`. |
+| `llm_engine.py` | Builds the prompt (headline, category, sentiment, confirmations, source reliability, priority), calls the provider under a concurrency semaphore, parses the JSON (tolerating `<think>` blocks), caches by headline, and falls back to rules when the provider is unreachable. |
+| `rules_signal.py` | Deterministic signal from the filter output. Pure function: same input, same output. Used as the live fallback and as the default backtest signal. |
+| `signal_manager.py` | The risk brain. Twelve sequential gates, position sizing by confidence tier, SL/TP derivation, daily counters persisted per UTC day. Accepts an injectable clock so the backtester runs the identical code on simulated time. |
+| `executor.py` | `PaperExecutor` (simulated) and `BinanceExecutor` (ccxt). Shared pure helpers `compute_sl_tp` and `ratchet_trailing_stop`. |
+| `notifier.py` | Fire-and-forget alerts: bounded queue, per-channel token bucket, retries with backoff. |
+| `database.py` | Async SQLite (WAL): `signals`, `trades`, `daily_stats`, `equity_snapshots`, `risk_state`. |
+| `server.py` | FastAPI app: dashboard, REST, WebSocket, lifespan startup/shutdown of every background task. |
+| `price_feed.py` | Live prices (Binance public API for crypto, Yahoo for the rest) for the paper executor. |
+| `backtest/` | Offline replay engine, metrics, report writers, exporter. See [BACKTESTING.md](BACKTESTING.md). |
+| `squawkbox/` | CLI: `run`, `doctor`, `backtest`, `export`, `healthcheck`, `version`. |
+
+## Risk gates (in order)
+
+`SignalManager.process_signal` runs every LLM or rules signal through these gates. The first failure
+rejects the signal and increments a counter exposed in `/api/trading/status`.
+
+1. Master kill switch (`/api/trading/toggle`)
+2. Direction must be `LONG` or `SHORT`
+3. Confidence at least `MIN_CONFIDENCE`
+4. Daily loss limit: realised P&L today must be above `-min(MAX_DAILY_LOSS_USD, MAX_DAILY_LOSS_PCT of the day's starting equity)`
+5. Daily trade count below `MAX_DAILY_TRADES`
+6. Open positions below `MAX_OPEN_POSITIONS`
+7. Not already in this instrument
+8. Per-instrument trade cooldown
+9. Per-instrument signal throttle (300 s) so twenty headlines about one story become one trade
+10. Global cooldown after a losing trade
+11. No opposite-direction signal on the same instrument within `CONFLICTING_SIGNAL_WINDOW_SEC`
+12. Instrument must exist in `INSTRUMENT_CONFIG`
+
+Approved signals are sized by confidence tier (`POSITION_SIZE_TIERS`), given a stop and target from the
+instrument's `stop_loss_pct` and `DEFAULT_TAKE_PROFIT_RATIO` (scaled by the signal's magnitude), and
+pushed to the execution queue.
+
+### Restart safety
+
+The daily P&L and trade count live in the `risk_state` table, keyed by UTC date. They are written
+after every open and close and restored at startup, so restarting the process does not reset the
+circuit breaker. The day rolls over at 00:00 UTC. Open positions themselves are not restored by the
+paper executor; the Binance executor reconciles with the exchange at startup (below).
+
+## LLM degradation
+
+```
+provider healthy  ->  LLM signal                      signal_source = "llm"
+provider down     ->  rules_signal(...)               signal_source = "rules_fallback"
+                      confidence <= RULES_FALLBACK_MAX_CONFIDENCE (0.70 < MIN_CONFIDENCE 0.75)
+                      -> shown in the UI and alerts, not traded
+```
+
+While the provider is down, health is re-probed at most every `LLM_REPROBE_SEC` (15 s), so a dead
+endpoint is not hammered once per headline. Fallback signals are never cached, so the LLM takes over
+as soon as it is back. Raise `RULES_FALLBACK_MAX_CONFIDENCE` to or above `MIN_CONFIDENCE` only if you
+want the deterministic rules to trade unattended; `squawkbox doctor` warns when you do.
+
+## Execution
+
+| Executor | Selected by | Behaviour |
+|---|---|---|
+| `PaperExecutor` | `EXECUTOR=paper` (default), or `EXECUTOR=binance` without API keys | Fills at the live price, tracks P&L, trailing stop, max duration. No exchange involved. |
+| `BinanceExecutor` (testnet) | `EXECUTOR=binance` + keys | ccxt sandbox mode on Binance USD-M futures. |
+| `BinanceExecutor` (live) | `EXECUTOR=binance` **and** `BINANCE_LIVE_CONFIRM=I_UNDERSTAND_THE_RISK` | Same code, real funds. |
+
+`BinanceExecutor` guarantees:
+
+* every exit is a **reduce-only** order, so it can never open or flip a position;
+* every entry is followed by an exchange-side `STOP_MARKET` (reduce-only, mark-price trigger) and a
+  `TAKE_PROFIT_MARKET`; if the stop cannot be placed the position is flattened immediately;
+* order size honours the market's amount precision, minimum amount and minimum notional, and an order
+  that violates them is rejected locally;
+* the software monitor is a backstop for stops, targets and maximum duration, and a trailing stop
+  moves the exchange stop (new order first, then cancel the old one);
+* at startup it loads markets, reads the balance, **adopts** existing exchange positions (placing a
+  stop if none exists) and closes stale `OPEN` rows in the trades table;
+* no exception escapes `execute_signal`, `close_position`, `close_all` or `update_prices`.
+
+Only BTC and ETH are mapped to Binance futures symbols; other instruments are skipped with a warning.
+
+## Alerts
+
+`notifier.py` is a side channel. `notify_signal` / `notify_trade` are synchronous, O(1) and swallow
+every error: they append to a bounded deque (the oldest alert is dropped when full). A background worker
+formats messages per channel, applies a per-channel token bucket, and posts with retries and
+exponential backoff (honouring `Retry-After` on HTTP 429). Webhook URLs and the bot token never appear
+in logs.
+
+## Backtesting without a second implementation
+
+The backtester imports the production `filters`, `rules_signal`, `SignalManager` and the
+`compute_sl_tp` / `ratchet_trailing_stop` helpers. The only things it replaces are the clock (simulated
+time), persistence (off) and the fill model (bar-by-bar with fees and slippage). A change to a risk
+gate therefore changes live behaviour and backtest behaviour together.
+
+## Process model
+
+One asyncio event loop hosts everything. `server.py`'s lifespan handler starts the dispatcher,
+confirmation dispatcher, RSS ingester, price feed, trading dispatcher, execution loop, price monitor,
+notifier and optionally the Telegram ingester, and cancels them on shutdown before closing the LLM
+session, price feed, executor and database.
