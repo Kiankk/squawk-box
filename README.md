@@ -2,7 +2,7 @@
 
 # ⚡ Squawk Box
 
-### The self-hosted news-trading desk: 40 live sources in, one LLM-scored signal out, risk-managed execution at the end.
+### Fundamental news signals, fast: 40 live sources in, structured signal cards out. Built for traders who trade the news, not the chart.
 
 [![CI](https://github.com/Kiankk/squawk-box/actions/workflows/ci.yml/badge.svg)](https://github.com/Kiankk/squawk-box/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
@@ -12,7 +12,7 @@
 
 </div>
 
-When the Fed publishes a statement, when a tariff lands, when a tanker is hit in the Strait of Hormuz, markets move in seconds. Squawk Box watches the sources that matter, decides whether a headline is tradeable, and hands it to a risk-gated executor, all on your own machine. Paper trading is the default and nothing leaves your computer unless you configure it to.
+When the Fed publishes a statement, when a tariff lands, when a tanker is hit in the Strait of Hormuz, markets move in seconds. Squawk Box watches the sources that matter, explains what a headline means for which assets and why, and can optionally hand it to a risk-gated executor, all on your own machine. Paper trading is the default and nothing leaves your computer unless you configure it to.
 
 > **Research software, not financial advice.** News trading is hard and a language model can be wrong. Nothing here is a promise of profit. See [Safety](#-safety-first).
 
@@ -22,6 +22,12 @@ When the Fed publishes a statement, when a tariff lands, when a tanker is hit in
 
 | | |
 |---|---|
+| 🃏 **Fundamental signal cards** | Each tradeable headline becomes a card: affected assets (indices, yields, USD, gold, oil, BTC, tickers) with a direction each, a one-line thesis, time horizon, source reliability, confirmations, and what would invalidate the call. Retractions and contradictions mark earlier cards invalid. The macro playbook is a plain TOML file you can read and edit. |
+| ⏱️ **Speed layer** | Trusted headlines are broadcast the instant they are classified, before the LLM finishes. Official sources are burst-polled around scheduled releases using the built-in economic calendar. Per-source latency stats show who reports first. No speed is promised; measure it on your own connection. |
+| 📊 **Surprise engine** | CPI, NFP, claims, GDP and similar releases are compared with forecast without waiting for a model: `CPI y/y 3.4% vs 3.1% exp (prev 3.2%): HOT +0.3pp -> hawkish`. It stays silent when direction, units or forecast are uncertain. |
+| 📈 **Honest track record** | Every card leg is priced at signal time and +1/+5/+15/+60 minutes later, with sample sizes, confidence intervals and an "insufficient data" flag. Unpriced assets are excluded, never guessed. |
+| 🔑 **Subscriber API** | Hashed API keys with plans and entitlements, polling, Server-Sent Events with replay, and HMAC-signed webhooks with per-subscriber filters, ready for a paid feed. |
+| 🗂️ **Watchlists and filings** | Watch tickers and themes; SEC 8-K item codes are classified and tied to tickers. A daily pre-market briefing summarises cards, the day's calendar and yesterday's track record. |
 | 📡 **40 verified sources** | Fed, ECB, BoE, BoJ, BLS, Census, EIA, White House, SEC (press and 8-K), CNBC, WSJ, FT, MarketWatch, BBC, investingLive, FinancialJuice, crypto desks, plus targeted Google News queries. Optional Telegram channels. |
 | 🧬 **Cross-source dedup** | The same story from five outlets becomes one headline with a confirmation count, not five trades. Reversals ("raises" vs "cuts", "agrees" vs "rejects") are deliberately kept apart. |
 | 🎯 **Impact-scored filtering** | Regex matrix with 13 categories, a noise gate for clickbait, negation-aware sentiment and a 0-100 impact score. |
@@ -32,7 +38,7 @@ When the Fed publishes a statement, when a tariff lands, when a tanker is hit in
 | 🧪 **Backtester** | Replay historical headlines through the same risk rules with next-bar fills, fees, slippage and the conservative stop-first rule. Outputs metrics and an HTML report. |
 | 🖥️ **Live dashboard** | Headlines, signals, positions, equity curve, market mood, source health and optional text-to-speech squawk. |
 | 🔒 **Secure by default** | Binds to localhost, optional API key, CSRF header and Origin checks, WebSocket origin check. |
-| 📦 **Ships ready** | Docker, docker-compose, Makefile, `squawkbox doctor` setup check, 300+ offline tests, CI. |
+| 📦 **Ships ready** | Docker, docker-compose, Makefile, `squawkbox doctor` setup check, 700+ offline tests, CI. |
 
 ---
 
