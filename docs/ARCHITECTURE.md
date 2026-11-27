@@ -74,6 +74,7 @@ flowchart LR
 |---|---|
 | `sources.py` | Registry of feeds: id, URL, poll interval, reliability (0-1), category hint. Individual sources can be disabled with `SQUAWK_DISABLED_SOURCES`. |
 | `ingestion.py` | Polls each source on its own loop with conditional GET, exponential backoff and per-source health (`/api/sources`). Emits `Headline` objects. |
+| `surprise.py` | Surprise engine: parses releases from headlines/calendar events, computes surprise and polarity, builds the DATA_RELEASE signal and impact map. Rules only, no LLM. |
 | `econ_calendar.py` | Weekly economic calendar: rate-limited fetch, cache, event-to-source mapping and the burst-polling schedule. |
 | `polling.py` | Adaptive poll scheduling: fast tier, staggered pollers, jitter, backoff, `Retry-After`, 429 throttle level. Pure functions with an injectable RNG. |
 | `dedup.py` | Cross-source fuzzy matching. A headline reported by several outlets is emitted once and gains `confirmations`, `confirmation_sources` and a noisy-OR `combined_reliability`. |
@@ -116,6 +117,38 @@ otherwise an unrelated press release would end it. Events with no matching rule 
 to know when to stop). Releases with no official feed in the registry (jobless claims, GDP, PCE, ISM) are burst on the
 two squawk feeds only. When a window opens the watcher wakes the source's first poller so a source sleeping on a 120 s
 interval does not miss the start. Bursts can still be slowed: 429 throttling and `Retry-After` apply during a window, and a 2 s interval against a host may be refused, so check each host's terms.
+
+## Surprise engine (DATA_RELEASE)
+
+`surprise.parse_headline` runs inside `publish_headline`, before the broadcast and in microseconds, so a numeric release is
+signalled without waiting for the LLM. Pipeline: find "ACTUAL vs FORECAST" statements (or the BLS headline shapes, or an
+`ACTUAL x (FORECAST y, PREVIOUS z)` label form) -> resolve the indicator, country and period from the text around each
+statement -> parse each figure in the indicator's unit -> take the forecast from the headline, else from the calendar
+(`CalendarService.find_event`: same indicator, currency and period, scheduled within 8 h before / 1 h after) -> compute.
+
+```
+surprise = actual - forecast            pp for %, K, M, pts, bps for rate decisions
+relative = surprise / |forecast|
+z        = surprise / typical_miss      buckets: |z| < 0.5 in line, < 1.5 SMALL, < 3 MEDIUM, else LARGE
+bias     = sign(surprise) x polarity    higher CPI, PPI, PCE, NFP, GDP, retail, ISM, claims-down, rate-up = hawkish
+```
+
+Polarity: CPI/core CPI/PPI/PCE/NFP/GDP/retail/ISM above forecast are hawkish; unemployment rate and jobless claims above
+forecast are dovish; a crude build vs forecast is bearish for oil; a rate decision above forecast is hawkish. Impact map
+(HAWKISH shown, DOVISH flips every leg): inflation, unemployment and rate surprises -> USD/DXY up, US 2y and 10y yields
+up, ES and NQ down, gold down, BTC down; growth data (NFP, GDP, retail, ISM, claims) -> USD, yields, gold only, because
+equities and BTC can rally or fall on strong growth depending on the regime; non-USD releases -> that currency vs USD and
+its 2y/10y yields; EIA crude -> oil only. Rate-expectation legs (USD, yields) are marked `core`; the rest are
+`regime-dependent`. Both the map and `typical_miss` (e.g. CPI 0.1pp, NFP 75K, claims 12K, crude 2.0M, rate decisions
+10 bps) are maintainers' rules of thumb, not estimated from data; tune them in `surprise.py`.
+
+The engine refuses rather than guesses: unknown polarity (e.g. trade balance), no forecast, a forecast that is only a
+"prior", mismatched units (`K` on a percentage), implausible values, two countries in one headline, ADP, an unsigned
+`25bp` that does not say cut or hike, and a figure that is itself a revision. Forecast ranges use their midpoint
+(shown as `[consensus range a-b]`); a range as the actual is accepted only for policy-rate target ranges. A headline carrying two
+metrics yields two releases. The same figure arriving from another source within 30 minutes is attached but flagged
+`duplicate` and neither re-alerted nor re-stored. Parsing handles the shapes used by squawk feeds and the BLS headlines;
+free-form prose is not parsed, and FinancialJuice's exact wording could not be sampled (the feed refused our request).
 
 ## Fast path and slow path
 

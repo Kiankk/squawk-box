@@ -1184,6 +1184,12 @@ html, body {
 .src-row { display: flex; align-items: center; gap: 8px; padding: 3px 4px; font-size: 11px; }
 .src-name { flex: 0 0 210px; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .src-meta { color: #64748b; font-family: 'JetBrains Mono', monospace; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hl-release { margin-top: 3px; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #cbd5e1; }
+.hl-release .rel-tag { font-size: 9px; padding: 0 5px; border-radius: 3px; border: 1px solid rgba(148,163,184,0.4); color: #94a3b8; margin-right: 4px; }
+.hl-release.rel-HAWKISH .rel-tag, .hl-release.rel-BEARISH_OIL .rel-tag { color: #f59e0b; border-color: rgba(245,158,11,0.55); }
+.hl-release.rel-DOVISH .rel-tag, .hl-release.rel-BULLISH_OIL .rel-tag { color: #38bdf8; border-color: rgba(56,189,248,0.55); }
+.hl-release.rel-dup { opacity: 0.55; }
+.hl-release .rel-impact { color: #94a3b8; margin-left: 6px; }
 .hl-fast { color: var(--accent-amber); margin-right: 4px; }
 .hl-signal { font-family: 'JetBrains Mono', monospace; font-size: 10px; padding: 1px 6px; border-radius: 3px;
     margin-left: 8px; white-space: nowrap; border: 1px solid rgba(148,163,184,0.35); color: #94a3b8; }

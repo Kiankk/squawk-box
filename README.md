@@ -146,6 +146,7 @@ Sources live in `sources.py` with a reliability weight and poll interval. Offici
 | `GET /api/health` | Uptime, ingesters, model reachability, database, executor mode |
 | `GET /api/sources` | Per-source health: last success, last error, items seen, failures |
 | `GET /api/calendar` | Upcoming high-impact economic releases, calendar fetch status and the burst-polling schedule (`?hours=&impact=&currencies=`) |
+| `GET /api/releases` | Recent DATA_RELEASE signals from the surprise engine (actual vs forecast, polarity, impact map) |
 | `GET /api/latency` | Detection and pipeline latency: median/p90 detect lag and first-to-report rate per source (`?window_min=`) |
 | `GET /api/headlines`, `/api/stats`, `/api/prices` | Recent headlines, counters, live prices |
 | `GET /api/trading/status`, `/positions`, `/trades`, `/signals`, `/performance` | Trading state |

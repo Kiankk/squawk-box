@@ -30,6 +30,7 @@ from ingestion import (
 import econ_calendar
 import latency
 import polling
+import surprise
 from filters import analyze_headline_ex
 from tts_engine import synthesize_headline
 from llm_engine import get_llm_engine
@@ -218,6 +219,13 @@ async def get_calendar_events(hours: float = 72.0, impact: Optional[str] = None,
     ccys = tuple(c.strip().upper() for c in currencies.split(",") if c.strip()) if currencies else None
     return JSONResponse(econ_calendar.get_calendar().snapshot(
         hours=max(1.0, min(168.0, hours)), min_impact=impact, currencies=ccys))
+
+
+@app.get("/api/releases")
+async def get_releases(limit: int = 50):
+    """Recent DATA_RELEASE signals (surprise engine), newest first."""
+    db = await get_db()
+    return JSONResponse(await db.get_recent_releases(max(1, min(500, limit))))
 
 
 @app.get("/api/health")
@@ -507,11 +515,50 @@ def _fire_and_forget(coro, name: str) -> asyncio.Task:
     return task
 
 
+release_deduper = surprise.ReleaseDeduper()
+
+
+async def _store_release(release: dict, headline_id: Optional[str], source: str):
+    try:
+        db = await get_db()
+        await db.insert_release(release, headline_id, source, latency.ms_to_iso(latency.now_ms()))
+    except Exception as e:
+        logger.warning(f"Could not persist DATA_RELEASE: {e}")
+
+
+async def publish_release(release: dict, headline_id: Optional[str] = None, source: str = "") -> None:
+    """Push a DATA_RELEASE to clients and alerts and persist it. Rules-based: no LLM is involved."""
+    await broadcast_trading_event("data_release", {"headline_id": headline_id, "release": release})
+    try:
+        from notifier import get_notifier
+        get_notifier().notify_release(release)
+    except Exception as e:
+        logger.debug(f"release alert failed: {e}")
+    _fire_and_forget(_store_release(release, headline_id, source), "store_release")
+    logger.info(f"DATA_RELEASE {release['line']}")
+
+
+def _calendar_release(rel, event):
+    """Callback for a calendar feed that publishes actuals (the free feed does not)."""
+    r = rel.to_dict()
+    if release_deduper.is_new(rel):
+        _fire_and_forget(publish_release(r, None, "CALENDAR"), "calendar_release")
+
+
 async def publish_headline(headline: Headline) -> dict:
     """
     The fast path. Everything here happens BEFORE any LLM call and never awaits the LLM:
-    stamp, store, WebSocket broadcast, immediate alert for fast-lane sources, background TTS.
+    DATA_RELEASE parsing, stamp, store, WebSocket broadcast, immediate alerts, background TTS.
     """
+    new_releases = []
+    for rel in surprise.analyze(headline.title, calendar=econ_calendar.get_calendar()):
+        d = rel.to_dict()
+        d["duplicate"] = not release_deduper.is_new(rel)       # same figure already reported by another source
+        headline.releases.append(d)
+        if not d["duplicate"]:
+            new_releases.append(d)
+    if new_releases:
+        headline.stamp("signalled")                              # first signal for this headline, no LLM involved
     headline.stamp("broadcast")                  # handed to the WebSocket fan-out below
     latency.tracker.note_headline(headline)
     h_dict = headline.to_dict()
@@ -530,6 +577,9 @@ async def publish_headline(headline: Headline) -> dict:
     if headline.fast_lane:
         from notifier import get_notifier
         get_notifier().notify_headline(headline)     # synchronous O(1) enqueue, never raises
+
+    for d in new_releases:
+        await publish_release(d, headline.id, headline.source_label or headline.source_id)
 
     _fire_and_forget(_generate_and_push_audio(h_dict), f"tts:{headline.id}")
     return h_dict
@@ -731,6 +781,7 @@ async def _startup():
     if econ_calendar.calendar_enabled():
         from ingestion import burst_watcher
         service = econ_calendar.get_calendar()
+        service.on_release = _calendar_release
         await service.attach_store(db)
         _spawn(service.run(), 'calendar')                                # weekly calendar + burst schedule
         _spawn(burst_watcher(polling.burst_plan), 'burst_watcher')       # wakes pollers when a window opens

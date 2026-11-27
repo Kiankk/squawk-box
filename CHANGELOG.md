@@ -8,6 +8,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Surprise engine (DATA_RELEASE).** `surprise.py` parses actual / forecast / previous from headlines (CPI, core CPI,
+  PPI, PCE, NFP, unemployment, jobless claims, GDP, retail sales, ISM, EIA crude, rate decisions; `%`, `K`, `M`, `B`, `bp`,
+  negatives, ranges, unicode minus, `(0.3%)`) and from BLS headline shapes (consensus from the calendar), computes the
+  surprise in the indicator's unit, a relative surprise and a standardised one, applies a per-indicator polarity (hot CPI
+  hawkish, high unemployment dovish, crude build bearish for oil) and attaches an explicit impact map (USD/DXY, 2y/10y,
+  ES/NQ, gold, BTC, oil). It runs before the LLM and before the headline is broadcast, e.g.
+  `CPI y/y 3.4% vs 3.1% exp (prev 3.2%): HOT +0.3pp -> hawkish`. Nothing is emitted for an unknown polarity, a missing
+  forecast, a unit mismatch, an implausible figure, ambiguous countries, ADP, or a revised figure. The same figure from a
+  second source is shown but not re-alerted. Signals are stored (`data_releases`), served at `GET /api/releases`, pushed as
+  `data_release` WebSocket events, rendered under the headline and alerted (`NOTIFY_RELEASES`). They are informational and are
+  never sent to the executor.
+
 - **Economic calendar and release-time burst polling.** `econ_calendar.py` fetches the free weekly calendar
   (`nfs.faireconomy.media/ff_calendar_thisweek.json`, verified live: HTTP 200, fields `title/country/date/impact/forecast/previous`,
   no `actual`) with ETag conditional GET, a 15 minute default refresh (floor 5 minutes), backoff, `Retry-After`, serving the last

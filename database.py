@@ -131,6 +131,22 @@ class TradingDatabase:
                 PRIMARY KEY (story_id, source_id)
             );
 
+            CREATE TABLE IF NOT EXISTS data_releases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                headline_id TEXT,
+                source TEXT,
+                indicator TEXT NOT NULL,
+                country TEXT,
+                period TEXT,
+                actual REAL, forecast REAL, previous REAL,
+                surprise REAL, z REAL,
+                magnitude TEXT, bias TEXT,
+                line TEXT,
+                payload TEXT                  -- full JSON of the DATA_RELEASE signal
+            );
+            CREATE INDEX IF NOT EXISTS idx_releases_ts ON data_releases(timestamp);
+
             CREATE TABLE IF NOT EXISTS kv_cache (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
@@ -377,6 +393,28 @@ class TradingDatabase:
             "avg_pnl": round(total_pnl / len(closed), 2),
         }
 
+
+    # ─── DATA_RELEASE signals (surprise.py) ───────────────────
+
+    async def insert_release(self, release: dict, headline_id: Optional[str], source: str, timestamp: str):
+        await self._db.execute("""
+            INSERT INTO data_releases
+            (timestamp, headline_id, source, indicator, country, period, actual, forecast, previous,
+             surprise, z, magnitude, bias, line, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (timestamp, headline_id, source, release["indicator"], release["country"], release.get("period"),
+              release["actual"], release["forecast"], release.get("previous"), release["surprise"], release["z"],
+              release["magnitude"], release["bias"], release["line"], json.dumps(release)))
+        await self._db.commit()
+
+    async def get_recent_releases(self, limit: int = 50) -> List[dict]:
+        cur = await self._db.execute("SELECT * FROM data_releases ORDER BY id DESC LIMIT ?", (limit,))
+        out = []
+        for row in await cur.fetchall():
+            d = dict(row)
+            d["release"] = json.loads(d.pop("payload") or "{}")
+            out.append(d)
+        return out
 
     # ─── Small key/value cache (economic calendar) ────────────
 

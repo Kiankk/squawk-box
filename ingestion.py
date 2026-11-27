@@ -70,6 +70,7 @@ class Headline:
     # ─── Fast lane ───
     fast_lane: bool = False             # high-reliability source: alerted before the LLM runs
     signal: Optional[dict] = None       # LLM / rules signal, attached later as an update to this headline id
+    releases: List[dict] = field(default_factory=list)   # DATA_RELEASE signals parsed from the title (surprise.py)
 
     def __post_init__(self):
         if not self.combined_reliability:

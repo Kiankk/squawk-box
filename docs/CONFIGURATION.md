@@ -56,6 +56,7 @@ read from the environment are edited in the file.
 | `NOTIFY_MIN_PRIORITY` | `2` | Minimum filter priority (0-3) for signal alerts. |
 | `NOTIFY_TRADES` | `1` | `0` disables trade open/close alerts. |
 | `NOTIFY_FAST_HEADLINES` | `1` | `0` disables the immediate alert for fast-lane headlines (sources at or above `SQUAWK_FAST_LANE_MIN_RELIABILITY` whose filter priority reaches `NOTIFY_MIN_PRIORITY`). It is sent before the LLM runs. |
+| `NOTIFY_RELEASES` | `1` | `0` disables alerts for actionable DATA_RELEASE signals (surprise outside the in-line band, known polarity). |
 | `NOTIFY_RATE_PER_MIN` | `20` | Per-channel token bucket; excess alerts are skipped and counted. |
 | `NOTIFY_MAX_RETRIES` | `3` | Retries after the first attempt (network errors, HTTP 5xx and 429). |
 | `NOTIFY_BACKOFF_SEC` | `1.0` | Base delay, doubled each retry. |

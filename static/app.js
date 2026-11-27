@@ -250,6 +250,10 @@ function handleMessage(msg) {
             applyHeadlineUpdate(msg.data);
             break;
 
+        case 'data_release':
+            handleDataRelease(msg.data);
+            break;
+
         case 'pong':
             break;
 
@@ -317,7 +321,7 @@ function addHeadline(data, isNew) {
         <span class="hl-category cat-${data.category}">${escapeHtml(data.category)}</span>
         <span class="hl-sentiment sent-${data.sentiment}">${getSentimentIcon(data.sentiment)}</span>
         ${data.fast_lane ? '<span class="hl-fast" title="Fast lane: official / high-reliability source, shown before any analysis">&#9889;</span>' : ''}
-        <span class="hl-title">${titleContent}</span>
+        <span class="hl-title">${titleContent}${releaseHtml(data.releases)}</span>
         ${confirmationBadge(data.confirmations, data.confirmation_sources)}
         ${signalBadge(data.signal)}
         ${data.audio_url ? `<span class="hl-audio" data-audio="${escapeHtml(data.audio_url)}" title="Play audio">🔊</span>` : ''}
@@ -349,6 +353,32 @@ function confirmationBadge(count, sources) {
     if (!count || count < 2) return '';
     const tip = (sources || []).join(', ');
     return `<span class="hl-conf" title="Confirmed by: ${escapeHtml(tip)}">&times;${count}</span>`;
+}
+
+function releaseHtml(releases) {
+    if (!releases || !releases.length) return '';
+    return releases.map(r => {
+        const arrows = (r.impact || []).map(i => `${escapeHtml(i.instrument)}${i.direction === 'UP' ? '&#9650;' : '&#9660;'}`).join(' ');
+        const tip = `rules-based DATA_RELEASE (no LLM); surprise ${r.surprise} ${r.unit}, z ${r.z}; ` +
+                    `forecast from ${r.forecast_source}. Equities/gold/BTC/oil reactions are regime-dependent.`;
+        return `<div class="hl-release rel-${escapeHtml(r.bias)}${r.duplicate ? ' rel-dup' : ''}" title="${escapeHtml(tip)}">` +
+               `<span class="rel-tag">DATA ${escapeHtml(r.magnitude)}</span> ${escapeHtml(r.line)}` +
+               `${arrows ? ` <span class="rel-impact">${arrows}</span>` : ''}</div>`;
+    }).join('');
+}
+
+function handleDataRelease(data) {
+    // Releases parsed from a headline are already embedded in it. One without a headline (a calendar
+    // feed that published an actual) gets its own row.
+    if (!data || !data.release) return;
+    if (data.headline_id && document.querySelector(`.headline[data-id="${data.headline_id}"]`)) return;
+    dom.emptyState?.remove();
+    const now = new Date();
+    addHeadline({
+        id: `rel-${now.getTime()}`, timestamp: now.toLocaleTimeString('en-US', { hour12: false }),
+        source: 'WEB/RSS', category: 'MACRO_DATA', sentiment: 'NEUTRAL', title: data.release.name + ' released',
+        priority: 3, releases: [data.release], source_label: 'Economic calendar',
+    }, true);
 }
 
 function signalBadge(sig) {

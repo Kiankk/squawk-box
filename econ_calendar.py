@@ -28,7 +28,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import aiohttp
 
@@ -256,6 +256,7 @@ class CalendarService:
         self.status = CalendarStatus(self.url)
         self._etag: Optional[str] = None
         self._store = None            # object with kv_get(key) / kv_set(key, value) coroutines (database)
+        self.on_release: Optional[Callable] = None   # called with (DataRelease, CalendarEvent) when an actual appears
 
     # --- fetch --------------------------------------------------
 
@@ -290,10 +291,28 @@ class CalendarService:
         except (ValueError, TypeError) as e:
             self.status.last_error = f"unparseable calendar: {e}"
             return False
+        previous = {e.id: e.actual for e in self.events}
         self.events = events
         self.status.events = len(events)
         self.status.from_cache = from_cache
+        if not from_cache and previous:
+            self._announce_new_actuals(previous)
         return True
+
+    def _announce_new_actuals(self, previous: Dict[str, str]):
+        """A feed that starts publishing an actual for an event gets a DATA_RELEASE immediately."""
+        if self.on_release is None:
+            return
+        import surprise
+        now = self._clock()
+        for e in self.events:
+            if e.actual and not previous.get(e.id, "") and abs(e.time.timestamp() - now) <= 6 * 3600:
+                rel = surprise.release_from_event(e)
+                if rel is not None:
+                    try:
+                        self.on_release(rel, e)
+                    except Exception as err:
+                        logger.warning(f"release callback failed: {err}")
 
     async def refresh(self, session, force: bool = False) -> bool:
         """Fetch if allowed by the rate limit. Returns True when fresh data (or a 304) was obtained."""
@@ -364,6 +383,33 @@ class CalendarService:
         lo, hi = now - past_minutes * 60, now + hours * 3600
         return [e for e in self.events
                 if lo <= e.time.timestamp() <= hi and e.impact_rank >= rank and e.country in ccys]
+
+    def find_event(self, indicator_key: str, country: str, period: Optional[str], now: Optional[float] = None,
+                   before_hours: float = 8.0, after_hours: float = 1.0) -> Optional[CalendarEvent]:
+        """
+        The scheduled event a just-published figure belongs to: same indicator and currency, scheduled
+        within `before_hours` before / `after_hours` after `now`, closest in time. A period (m/m, y/y,
+        q/q) that is known on both sides must agree; if the headline has none but the event does, the
+        match is ambiguous (CPI m/m vs y/y) and nothing is returned.
+        """
+        import surprise
+        now = self._clock() if now is None else now
+        best, best_gap = None, None
+        for e in self.events:
+            if e.country != country:
+                continue
+            gap = e.time.timestamp() - now
+            if not (-before_hours * 3600 <= gap <= after_hours * 3600):
+                continue
+            cls = surprise.classify_title(e.title)
+            if cls is None or cls[0].key != indicator_key:
+                continue
+            ev_period = cls[1]
+            if (period and ev_period and period != ev_period) or (period is None and ev_period is not None):
+                continue
+            if best is None or abs(gap) < best_gap:
+                best, best_gap = e, abs(gap)
+        return best
 
     def update_plan(self) -> int:
         """Rebuild the burst schedule from the cached events. Returns the number of windows."""
