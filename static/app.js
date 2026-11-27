@@ -311,8 +311,10 @@ function addHeadline(data, isNew) {
         <span class="hl-source ${getSourceClass(data.source)}">${escapeHtml(data.source)}</span>
         <span class="hl-category cat-${data.category}">${escapeHtml(data.category)}</span>
         <span class="hl-sentiment sent-${data.sentiment}">${getSentimentIcon(data.sentiment)}</span>
+        ${data.fast_lane ? '<span class="hl-fast" title="Fast lane: official / high-reliability source, shown before any analysis">&#9889;</span>' : ''}
         <span class="hl-title">${titleContent}</span>
         ${confirmationBadge(data.confirmations, data.confirmation_sources)}
+        ${signalBadge(data.signal)}
         ${data.audio_url ? `<span class="hl-audio" data-audio="${escapeHtml(data.audio_url)}" title="Play audio">🔊</span>` : ''}
     `;
 
@@ -344,14 +346,30 @@ function confirmationBadge(count, sources) {
     return `<span class="hl-conf" title="Confirmed by: ${escapeHtml(tip)}">&times;${count}</span>`;
 }
 
+function signalBadge(sig) {
+    if (!sig) return '';
+    const dir = sig.direction || 'NO_TRADE';
+    const label = dir === 'NO_TRADE' ? 'NO TRADE' : `${dir} ${sig.instrument || ''}`;
+    const conf = typeof sig.confidence === 'number' ? ` ${Math.round(sig.confidence * 100)}%` : '';
+    const tip = [sig.signal_source === 'rules_fallback' ? 'rules fallback (LLM unavailable)' : 'LLM signal',
+                 sig.reasoning || ''].filter(Boolean).join(': ');
+    return `<span class="hl-signal sig-${escapeHtml(dir)}" title="${escapeHtml(tip)}">${escapeHtml(label)}${conf}</span>`;
+}
+
 function applyHeadlineUpdate(data) {
     if (!data || !data.id) return;
     const el = document.querySelector(`.headline[data-id="${data.id}"]`);
     if (!el) return;
-    const old = el.querySelector('.hl-conf');
-    if (old) old.remove();
-    const html = confirmationBadge(data.confirmations, data.confirmation_sources);
-    if (html) el.querySelector('.hl-title')?.insertAdjacentHTML('afterend', html);
+    if (data.confirmations !== undefined) {
+        const old = el.querySelector('.hl-conf');
+        if (old) old.remove();
+        const html = confirmationBadge(data.confirmations, data.confirmation_sources);
+        if (html) el.querySelector('.hl-title')?.insertAdjacentHTML('afterend', html);
+    }
+    if (data.signal) {
+        el.querySelector('.hl-signal')?.remove();
+        el.insertAdjacentHTML('beforeend', signalBadge(data.signal));
+    }
     if (typeof data.priority === 'number') {
         el.className = el.className.replace(/priority-\d/, `priority-${data.priority}`);
     }

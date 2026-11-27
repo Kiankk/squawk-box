@@ -67,6 +67,9 @@ class Headline:
     detect_lag_ms: Optional[int] = None  # first_seen - published; None when published is missing/untrusted
     pipeline_ms: Optional[float] = None  # broadcast - first_seen (set when the headline is broadcast)
     stamps: Dict[str, float] = field(default_factory=dict)  # stage -> epoch ms (latency.STAGES)
+    # ─── Fast lane ───
+    fast_lane: bool = False             # high-reliability source: alerted before the LLM runs
+    signal: Optional[dict] = None       # LLM / rules signal, attached later as an update to this headline id
 
     def __post_init__(self):
         if not self.combined_reliability:
@@ -401,6 +404,7 @@ def build_headline(src: Source, title: str, link: str, published: Optional[datet
         first_seen_ms=first_seen,
         detect_lag_ms=latency.compute_detect_lag(published_ms, first_seen),
         stamps={"ingested": t_ingested, "classified": t_classified},
+        fast_lane=polling.is_fast_lane(src.reliability),
     )
 
 

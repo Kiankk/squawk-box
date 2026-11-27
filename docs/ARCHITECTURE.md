@@ -90,6 +90,19 @@ flowchart LR
 | `backtest/` | Offline replay engine, metrics, report writers, exporter. See [BACKTESTING.md](BACKTESTING.md). |
 | `squawkbox/` | CLI: `run`, `doctor`, `backtest`, `export`, `healthcheck`, `version`. |
 
+## Fast path and slow path
+
+```
+fetch -> parse -> classify -> dedup -> headline_queue -> publish_headline  (WebSocket, alert webhook, TTS task)
+                                    \-> trading_queue  -> analyze_for_signal task -> LLM -> headline_update (same id)
+```
+
+`publish_headline` never awaits the LLM: the trading dispatcher only spawns one background task per headline, and
+the two queues are independent. A headline from a source at or above `SQUAWK_FAST_LANE_MIN_RELIABILITY` is flagged
+`fast_lane`, alerted to the webhooks right away, and later followed by a `headline_update` event carrying the signal
+under the same headline id. `pipeline_ms` measures this path only. Signals are generated whether or not auto-trading is
+enabled; the kill switch is a risk gate in `SignalManager` and still blocks execution.
+
 ## Polling lanes
 
 Each source has a `tier`. `normal` sources poll every `poll_interval`. `fast` sources (official feeds, FinancialJuice,

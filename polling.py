@@ -51,6 +51,15 @@ class PollSettings:
         )
 
 
+def fast_lane_min_reliability() -> float:
+    """Headlines from sources at or above this reliability are alerted before the LLM runs."""
+    return _env_float("SQUAWK_FAST_LANE_MIN_RELIABILITY", 0.95, 0.0)
+
+
+def is_fast_lane(reliability: float) -> bool:
+    return reliability >= fast_lane_min_reliability()
+
+
 def compute_backoff(poll_interval: float, consecutive_failures: int,
                     max_backoff: float = MAX_BACKOFF_SEC) -> float:
     """Delay before the next poll: the interval, doubled per consecutive failure, capped."""

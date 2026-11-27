@@ -432,93 +432,103 @@ async def websocket_endpoint(ws: WebSocket):
         logger.info(f"Client disconnected ({len(connected_clients)} total)")
 
 
-async def broadcast_headline(headline_dict: dict):
-    """Push a headline to all connected WebSocket clients."""
-    if not connected_clients:
+WS_SEND_TIMEOUT_SEC = 2.0
+
+
+async def _send_to_all(message: str):
+    """
+    Send one message to every client concurrently. A slow or dead client is dropped after
+    WS_SEND_TIMEOUT_SEC instead of delaying everyone else (or the next headline).
+    """
+    clients = list(connected_clients)
+    if not clients:
         return
 
-    message = json.dumps({"type": "headline", "data": headline_dict})
-    dead = set()
-
-    for ws in connected_clients:
+    async def _one(ws):
         try:
-            await ws.send_text(message)
+            await asyncio.wait_for(ws.send_text(message), WS_SEND_TIMEOUT_SEC)
+            return None
         except Exception:
-            dead.add(ws)
+            return ws
 
+    dead = {ws for ws in await asyncio.gather(*(_one(ws) for ws in clients)) if ws is not None}
     connected_clients.difference_update(dead)
+
+
+async def broadcast_headline(headline_dict: dict):
+    """Push a headline to all connected WebSocket clients."""
+    await _send_to_all(json.dumps({"type": "headline", "data": headline_dict}))
 
 
 async def broadcast_trading_event(event_type: str, data: dict):
     """Push a trading event to all connected WebSocket clients."""
-    if not connected_clients:
-        return
-
-    message = json.dumps({"type": event_type, "data": data})
-    dead = set()
-
-    for ws in connected_clients:
-        try:
-            await ws.send_text(message)
-        except Exception:
-            dead.add(ws)
-
-    connected_clients.difference_update(dead)
+    await _send_to_all(json.dumps({"type": event_type, "data": data}))
 
 
 # ═══════════════════════════════════════════════════════════════
 #  Dispatcher — Central Processing Pipeline (Original - Headlines)
 # ═══════════════════════════════════════════════════════════════
 
+async def _generate_and_push_audio(hd: dict):
+    try:
+        audio_file = await synthesize_headline(hd['title'])
+        audio_url = f"/static/audio/{audio_file}"
+        hd['audio_url'] = audio_url
+        if connected_clients:
+            await _send_to_all(json.dumps({"type": "audio_ready", "id": hd['id'], "audio_url": audio_url}))
+    except Exception as e:
+        logger.warning(f"TTS skipped for {hd['id']}: {e}")
+
+
+_bg_tasks: Set[asyncio.Task] = set()
+
+
+def _fire_and_forget(coro, name: str) -> asyncio.Task:
+    """Run a coroutine in the background, keeping a strong reference until it finishes."""
+    task = asyncio.create_task(coro, name=name)
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
+    return task
+
+
+async def publish_headline(headline: Headline) -> dict:
+    """
+    The fast path. Everything here happens BEFORE any LLM call and never awaits the LLM:
+    stamp, store, WebSocket broadcast, immediate alert for fast-lane sources, background TTS.
+    """
+    headline.stamp("broadcast")                  # handed to the WebSocket fan-out below
+    latency.tracker.note_headline(headline)
+    h_dict = headline.to_dict()
+
+    recent_headlines.appendleft(h_dict)
+    stats["total"] += 1
+    stats["by_source"][headline.source] = stats["by_source"].get(headline.source, 0) + 1
+    stats["by_category"][headline.category] = stats["by_category"].get(headline.category, 0) + 1
+
+    await broadcast_headline(h_dict)
+    logger.info(
+        f"▶ [{headline.source}] {headline.category} "
+        f"({headline.sentiment}) → {len(connected_clients)} clients"
+    )
+
+    if headline.fast_lane:
+        from notifier import get_notifier
+        get_notifier().notify_headline(headline)     # synchronous O(1) enqueue, never raises
+
+    _fire_and_forget(_generate_and_push_audio(h_dict), f"tts:{headline.id}")
+    return h_dict
+
+
 async def dispatcher():
-    """
-    Reads from the headline queue, generates TTS audio,
-    broadcasts to clients, and updates stats.
-    """
+    """Reads the headline queue and publishes each headline immediately."""
     logger.info("Dispatcher online — processing headline queue")
 
     while True:
         try:
             headline: Headline = await headline_queue.get()
-            headline.stamp("broadcast")          # handed to the WebSocket fan-out below
-            latency.tracker.note_headline(headline)
-            h_dict = headline.to_dict()
-
-            # ─── Store & Stats ──────────────────────────────────
-            recent_headlines.appendleft(h_dict)
-            stats["total"] += 1
-            stats["by_source"][headline.source] = stats["by_source"].get(headline.source, 0) + 1
-            stats["by_category"][headline.category] = stats["by_category"].get(headline.category, 0) + 1
-
-            # ─── 1. Instant Text Broadcast ──────────────────────
-            # Push to UI immediately with zero latency
-            await broadcast_headline(h_dict)
-            logger.info(
-                f"▶ [{headline.source}] {headline.category} "
-                f"({headline.sentiment}) → {len(connected_clients)} clients"
-            )
-
-            # ─── 2. Async TTS Generation ────────────────────────
-            # Generate audio in background without blocking the UI
-            async def _generate_and_push_audio(hd):
-                try:
-                    audio_file = await synthesize_headline(hd['title'])
-                    audio_url = f"/static/audio/{audio_file}"
-                    hd['audio_url'] = audio_url
-
-                    # Push 'audio_ready' event to clients
-                    if connected_clients:
-                        msg = json.dumps({"type": "audio_ready", "id": hd['id'], "audio_url": audio_url})
-                        for ws in list(connected_clients):
-                            try:
-                                await ws.send_text(msg)
-                            except Exception:
-                                pass
-                except Exception as e:
-                    logger.warning(f"TTS skipped for {hd['id']}: {e}")
-
-            asyncio.create_task(_generate_and_push_audio(h_dict))
-
+            await publish_headline(headline)
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.error(f"Dispatcher error: {e}")
             await asyncio.sleep(1)
@@ -556,11 +566,77 @@ async def confirmation_dispatcher():
 #  Trading Dispatcher — LLM Analysis Pipeline
 # ═══════════════════════════════════════════════════════════════
 
+def _signal_payload(llm_signal) -> dict:
+    return {
+        "direction": llm_signal.direction,
+        "instrument": llm_signal.instrument,
+        "confidence": llm_signal.confidence,
+        "urgency": llm_signal.urgency,
+        "magnitude": llm_signal.magnitude,
+        "reasoning": llm_signal.reasoning,
+        "is_tradeable": llm_signal.is_tradeable,
+        "signal_source": llm_signal.signal_source,
+        "timestamp": llm_signal.timestamp,
+    }
+
+
+async def analyze_for_signal(hl: Headline, llm_engine, signal_mgr):
+    """
+    Slow path, run as a background task per headline. The headline is already on screen; the signal
+    arrives afterwards as a `headline_update` carrying the same headline id (plus the legacy
+    `trade_signal` event).
+    """
+    try:
+        llm_signal = await llm_engine.analyze_headline(
+            headline_text=hl.title,
+            headline_id=hl.id,
+            source=hl.source,
+            category=hl.category,
+            sentiment=hl.sentiment,
+            priority=hl.priority,
+            confirmations=hl.confirmations,
+            confirming_sources=list(hl.confirmation_sources),
+            reliability=hl.combined_reliability,
+            impact=hl.impact,
+        )
+        if not llm_signal:
+            return None
+
+        hl.stamp("signalled")
+        latency.tracker.note_headline(hl)
+        payload = _signal_payload(llm_signal)
+        hl.signal = payload
+        for stored in recent_headlines:           # reconnecting clients get the signal with the headline
+            if stored.get("id") == hl.id:
+                stored["signal"] = payload
+                stored["stamps"] = dict(hl.stamps)
+                break
+
+        # Broadcast to the UI regardless of the trading decision
+        await broadcast_trading_event("trade_signal", {
+            **payload,
+            "headline_id": hl.id,
+            "headline": llm_signal.headline_text[:120],
+        })
+        await broadcast_trading_event("headline_update", {"id": hl.id, "signal": payload})
+
+        # Route through the signal manager (risk checks); execution gates live there, including the kill switch
+        if llm_signal.is_tradeable:
+            await signal_mgr.process_signal(llm_signal)
+        return llm_signal
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.error(f"Trading analysis error: {e}")
+        return None
+
+
 async def trading_dispatcher():
     """
-    Reads from the trading queue, sends qualifying headlines
-    to DeepSeek R1 14B for analysis, and routes signals through
-    the risk manager to the executor.
+    Reads the trading queue and hands qualifying headlines to the signal pipeline. It only spawns
+    tasks: a slow or hung LLM can delay a signal but never the dispatcher, the headline broadcast or
+    the next headline's analysis. Signals are produced even while auto-trading is switched off (the kill
+    switch is a risk gate inside SignalManager), so the dashboard and alerts keep working.
     """
     logger.info("Trading Dispatcher online — LLM analysis pipeline ready")
 
@@ -570,57 +646,11 @@ async def trading_dispatcher():
     while True:
         try:
             headline: Headline = await trading_queue.get()
-
-            # Only analyze headlines with sufficient priority
             if headline.priority < cfg.MIN_PRIORITY_FOR_TRADING:
                 continue
-
-            # Skip if trading is disabled
-            if not signal_mgr.trading_enabled:
-                continue
-
-            # Send to LLM for analysis (runs in background to not block queue)
-            async def _analyze_and_signal(hl):
-                try:
-                    llm_signal = await llm_engine.analyze_headline(
-                        headline_text=hl.title,
-                        headline_id=hl.id,
-                        source=hl.source,
-                        category=hl.category,
-                        sentiment=hl.sentiment,
-                        priority=hl.priority,
-                        confirmations=hl.confirmations,
-                        confirming_sources=list(hl.confirmation_sources),
-                        reliability=hl.combined_reliability,
-                        impact=hl.impact,
-                    )
-
-                    if llm_signal:
-                        hl.stamp("signalled")
-                        latency.tracker.note_headline(hl)
-                        # Broadcast signal to UI regardless of trading decision
-                        await broadcast_trading_event("trade_signal", {
-                            "direction": llm_signal.direction,
-                            "instrument": llm_signal.instrument,
-                            "confidence": llm_signal.confidence,
-                            "urgency": llm_signal.urgency,
-                            "magnitude": llm_signal.magnitude,
-                            "reasoning": llm_signal.reasoning,
-                            "headline": llm_signal.headline_text[:120],
-                            "is_tradeable": llm_signal.is_tradeable,
-                            "signal_source": llm_signal.signal_source,
-                            "timestamp": llm_signal.timestamp,
-                        })
-
-                        # Route through signal manager (risk checks)
-                        if llm_signal.is_tradeable:
-                            await signal_mgr.process_signal(llm_signal)
-
-                except Exception as e:
-                    logger.error(f"Trading analysis error: {e}")
-
-            asyncio.create_task(_analyze_and_signal(headline))
-
+            _fire_and_forget(analyze_for_signal(headline, llm_engine, signal_mgr), f"signal:{headline.id}")
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.error(f"Trading dispatcher error: {e}")
             await asyncio.sleep(1)

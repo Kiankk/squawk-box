@@ -55,6 +55,7 @@ read from the environment are edited in the file.
 | `NOTIFY_MIN_CONFIDENCE` | `0.75` | Signals below this are not alerted (trade-open alerts use the signal's confidence). |
 | `NOTIFY_MIN_PRIORITY` | `2` | Minimum filter priority (0-3) for signal alerts. |
 | `NOTIFY_TRADES` | `1` | `0` disables trade open/close alerts. |
+| `NOTIFY_FAST_HEADLINES` | `1` | `0` disables the immediate alert for fast-lane headlines (sources at or above `SQUAWK_FAST_LANE_MIN_RELIABILITY` whose filter priority reaches `NOTIFY_MIN_PRIORITY`). It is sent before the LLM runs. |
 | `NOTIFY_RATE_PER_MIN` | `20` | Per-channel token bucket; excess alerts are skipped and counted. |
 | `NOTIFY_MAX_RETRIES` | `3` | Retries after the first attempt (network errors, HTTP 5xx and 429). |
 | `NOTIFY_BACKOFF_SEC` | `1.0` | Base delay, doubled each retry. |
@@ -71,6 +72,7 @@ read from the environment are edited in the file.
 | `SQUAWK_MAX_ITEM_AGE_MIN` | `180` | Feed items older than this are ignored. |
 | `SQUAWK_LATENCY_MAX_LAG_SEC` | `3600` | A source's published time older than this (relative to when we first saw the item) is treated as backlog, not detection latency, and gives no `detect_lag_ms`. |
 | `SQUAWK_LATENCY_RETENTION_HOURS` | `168` | How long latency rows are kept in SQLite (pruned at startup). |
+| `SQUAWK_FAST_LANE_MIN_RELIABILITY` | `0.95` | A headline whose source reliability is at or above this is a "fast lane" headline: flagged in the UI and alerted immediately, before the LLM. Everything is broadcast to the dashboard immediately regardless. |
 | `SQUAWK_FAST_TIER` | `1` | `0` switches the fast polling tier off: every source then polls at its normal `poll_interval` with a single poller. |
 | `SQUAWK_FAST_MIN_INTERVAL_SEC` | `3` | Floor (seconds, minimum 1) for any fast-tier poller, whatever the registry says. |
 | `TG_API_ID`, `TG_API_HASH` | empty | Telegram user-session ingester (optional; needs both, from my.telegram.org). |

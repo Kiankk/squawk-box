@@ -67,6 +67,7 @@ class NotifierConfig:
     min_confidence: float = 0.75
     min_priority: int = 2
     notify_trades: bool = True
+    notify_fast_headlines: bool = True
     rate_per_min: int = 20
     max_retries: int = 3
     backoff_sec: float = 1.0
@@ -82,6 +83,7 @@ class NotifierConfig:
             min_confidence=_env_num("NOTIFY_MIN_CONFIDENCE", 0.75),
             min_priority=_env_num("NOTIFY_MIN_PRIORITY", 2, int),
             notify_trades=_env_bool("NOTIFY_TRADES", True),
+            notify_fast_headlines=_env_bool("NOTIFY_FAST_HEADLINES", True),
             rate_per_min=_env_num("NOTIFY_RATE_PER_MIN", 20, int),
             max_retries=_env_num("NOTIFY_MAX_RETRIES", 3, int),
             backoff_sec=_env_num("NOTIFY_BACKOFF_SEC", 1.0),
@@ -139,6 +141,12 @@ def format_message(event: dict, style: str) -> str:
         ]
         if event.get("reasoning"):
             lines.append(_clean(event["reasoning"], 240))
+    elif kind == "headline":
+        lines = [
+            f"{b('FAST ' + str(event.get('category', '?')))}  {event.get('source', '?')} "
+            f"(reliability {float(event.get('reliability', 0)):.0%}) - before analysis",
+            _clean(event.get("title", "")),
+        ]
     elif kind == "trade_open":
         mode = " (paper)" if event.get("paper") else ""
         lines = [
@@ -276,6 +284,25 @@ class Notifier:
             })
         except Exception as e:
             logger.debug(f"notify_signal failed: {e}")
+            return False
+
+    def notify_headline(self, headline) -> bool:
+        """
+        Queue an immediate alert for a fast-lane headline (high-reliability source) without waiting for
+        the LLM. Requires NOTIFY_FAST_HEADLINES and the filter priority to reach NOTIFY_MIN_PRIORITY.
+        """
+        try:
+            if not self.enabled or not self.config.notify_fast_headlines:
+                return False
+            if not getattr(headline, "fast_lane", False) or headline.priority < self.config.min_priority:
+                return False
+            return self.enqueue({
+                "kind": "headline", "title": headline.title, "category": headline.category,
+                "source": headline.source_label or headline.source_id or headline.source,
+                "reliability": headline.reliability, "priority": headline.priority,
+            })
+        except Exception as e:
+            logger.debug(f"notify_headline failed: {e}")
             return False
 
     def notify_trade(self, event_type: str, data: dict) -> bool:

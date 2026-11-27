@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Immediate fast-lane publishing.** Headlines are stored, broadcast over the WebSocket and (for sources at or above
+  `SQUAWK_FAST_LANE_MIN_RELIABILITY`, default 0.95, and priority at or above `NOTIFY_MIN_PRIORITY`) sent to the alert
+  webhooks the instant they are classified, before the LLM runs. The LLM or rules signal follows as a `headline_update`
+  event with the same headline id (and is stored with the headline for reconnecting clients); the legacy `trade_signal`
+  event is unchanged apart from a `headline_id`. WebSocket sends are concurrent with a 2 s per-client timeout so one slow
+  client cannot delay the others. Signals are now produced while auto-trading is switched off (the kill switch is a risk
+  gate inside `SignalManager`, so nothing trades). `NOTIFY_FAST_HEADLINES=0` disables the early alerts.
+
 - **Adaptive fast-lane polling.** Sources carry a `tier` (`normal`/`fast`), a `fast_interval` and a `stagger`. Official
   sources (Fed, ECB, BLS) and FinancialJuice / investingLive are in the fast tier. `stagger=N` runs N pollers offset by
   interval/N that share one set of ETag/Last-Modified validators, so a new item is noticed after about interval/N.
