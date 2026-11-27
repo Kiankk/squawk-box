@@ -185,7 +185,7 @@ class LLMEngine:
     def _make_cache_key(self, text: str) -> str:
         """Generate a cache key from headline text."""
         normalized = re.sub(r'\s+', ' ', text.lower().strip())
-        return hashlib.md5(normalized.encode()).hexdigest()[:16]
+        return hashlib.blake2b(normalized.encode(), digest_size=8).hexdigest()
 
     async def analyze_headline(
         self,

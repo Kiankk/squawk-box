@@ -5,6 +5,7 @@ websockets>=12.0
 aiohttp>=3.9.0
 feedparser>=6.0.0
 python-dotenv>=1.0.0
+certifi>=2024.2.2
 
 # Telegram (existing)
 telethon>=1.34.0

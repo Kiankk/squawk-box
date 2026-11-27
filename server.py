@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from dotenv import load_dotenv
 
-from ingestion import Headline, headline_queue, trading_queue, fast_rss_ingester, slow_rss_ingester, sec_edgar_ingester
+from ingestion import Headline, headline_queue, trading_queue, rss_ingester, sources_snapshot
 from filters import analyze_headline
 from tts_engine import synthesize_headline
 from llm_engine import get_llm_engine
@@ -89,6 +89,12 @@ async def get_headlines():
 async def get_stats():
     """Return pipeline statistics."""
     return JSONResponse(stats)
+
+
+@app.get("/api/sources")
+async def get_sources():
+    """Return the source registry with per-source health."""
+    return JSONResponse(sources_snapshot())
 
 
 @app.get("/api/prices")
@@ -445,9 +451,7 @@ async def startup():
 
     # ─── Launch Core Tasks ───────────────────────────────────
     asyncio.create_task(dispatcher())                              # Headlines → UI
-    asyncio.create_task(fast_rss_ingester(headline_queue, analyze_headline))   # Fast APIs (3s)
-    asyncio.create_task(slow_rss_ingester(headline_queue, analyze_headline))   # Bulk RSS (30s)
-    asyncio.create_task(sec_edgar_ingester(headline_queue, analyze_headline))  # SEC EDGAR
+    asyncio.create_task(rss_ingester(analyze_headline))            # All registry sources
 
     # ─── Initialize Live Price Feed ──────────────────────────
     from price_feed import get_price_feed

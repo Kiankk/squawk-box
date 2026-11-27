@@ -1,19 +1,30 @@
 # ingestion.py
 """
 Multi-source data ingestion engine for the Financial Squawk Box.
-Aggregates headlines from RSS feeds, Telegram channels, SEC EDGAR, and Finnhub.
-Each ingester is an async task that pushes normalized Headline objects to a shared queue.
+Aggregates headlines from the source registry (RSS/Atom feeds, SEC EDGAR) and
+optional Telegram channels. Each source is polled by its own task, tracked with
+health metrics, backed off exponentially on failure, and fetched with
+conditional GET (ETag / If-Modified-Since) where the server supports it.
+Normalised Headline objects are pushed to shared queues.
 """
 
 import asyncio
-import aiohttp
-import feedparser
+import calendar
 import hashlib
 import logging
 import os
-from datetime import datetime
-from dataclasses import dataclass, asdict
-from typing import Optional, Callable
+import random
+import re
+from collections import OrderedDict
+from dataclasses import dataclass, asdict, field
+from datetime import datetime, timezone, timedelta
+from html import unescape
+from typing import Callable, Dict, List, Optional
+
+import aiohttp
+import feedparser
+
+from sources import Source, enabled_sources, get_registry, user_agent_for
 
 logger = logging.getLogger("squawkbox.ingestion")
 
@@ -22,20 +33,39 @@ logger = logging.getLogger("squawkbox.ingestion")
 #  Headline Data Model
 # ═══════════════════════════════════════════════════════════════
 
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 @dataclass
 class Headline:
     id: str
-    timestamp: str
-    source: str          # FIN_JUICE, TELEGRAM, WEB/RSS, SEC_EDGAR
-    category: str        # TRUMP_POLICY, FED_MACRO, GEO_ESCALATION, etc.
+    timestamp: str       # local HH:MM:SS at ingest (shown by the dashboard)
+    source: str          # FIN_JUICE, TELEGRAM, WEB/RSS, SEC_EDGAR (UI channel)
+    category: str        # TRUMP_POLICY, FED_SPEAK, GEO_RISK, etc.
     sentiment: str       # BULLISH, BEARISH, NEUTRAL
     title: str
     url: Optional[str] = None
     ticker: Optional[str] = None
     audio_url: Optional[str] = None
-    priority: int = 0    # 0=normal, 1=high, 2=critical
+    priority: int = 0    # 0=normal, 1=medium, 2=high, 3=critical
+    # ─── Added fields (all additive, the existing frontend ignores them) ───
+    source_id: str = ""                 # registry id, e.g. "fed_press"
+    source_label: str = ""              # human readable source name
+    reliability: float = 0.5            # 0..1 weight of the originating source
+    published: Optional[str] = None     # ISO-8601 UTC, parsed from the feed entry
+    timestamp_utc: str = ""             # ISO-8601 UTC at ingest
+    impact: int = 0                     # 0-100 impact score from the filter
+    confirmations: int = 1              # number of independent sources reporting it
+    confirmation_sources: List[str] = field(default_factory=list)
 
-    def to_dict(self):
+    def __post_init__(self):
+        if not self.timestamp_utc:
+            self.timestamp_utc = utc_now_iso()
+        if not self.confirmation_sources and self.source_id:
+            self.confirmation_sources = [self.source_id]
+
+    def to_dict(self) -> dict:
         return asdict(self)
 
 
@@ -43,210 +73,432 @@ class Headline:
 #  Shared State
 # ═══════════════════════════════════════════════════════════════
 
+class LRUSet:
+    """Bounded set that evicts the least recently used key."""
+
+    def __init__(self, maxsize: int = 20000):
+        self.maxsize = maxsize
+        self._d: "OrderedDict[str, None]" = OrderedDict()
+
+    def add(self, key: str) -> bool:
+        """Add key. Returns True if it was new, False if already present."""
+        if key in self._d:
+            self._d.move_to_end(key)
+            return False
+        self._d[key] = None
+        if len(self._d) > self.maxsize:
+            self._d.popitem(last=False)
+        return True
+
+    def __contains__(self, key) -> bool:
+        return key in self._d
+
+    def __len__(self) -> int:
+        return len(self._d)
+
+    def clear(self):
+        self._d.clear()
+
+
 headline_queue: asyncio.Queue = asyncio.Queue()
-trading_queue: asyncio.Queue = asyncio.Queue()   # NEW — fan-out for trading engine
-seen_ids: set = set()
+trading_queue: asyncio.Queue = asyncio.Queue()   # fan-out for trading engine
+seen_ids = LRUSet(20000)
+
+MAX_ITEM_AGE = timedelta(minutes=int(os.getenv("SQUAWK_MAX_ITEM_AGE_MIN", "180")))
+MAX_BACKOFF_SEC = 900.0
 
 
-async def fan_out(headline):
+async def fan_out(headline: Headline):
     """Push a headline to both the UI queue and the trading queue."""
     await headline_queue.put(headline)
     await trading_queue.put(headline)
 
 
 def _make_id(text: str) -> str:
-    """Generate a short dedup ID from text."""
-    return hashlib.md5(text.encode()).hexdigest()[:12]
+    """Short stable dedup ID (BLAKE2b, 12 hex chars)."""
+    return hashlib.blake2b(text.encode("utf-8", "replace"), digest_size=6).hexdigest()
 
 
 # ═══════════════════════════════════════════════════════════════
-RSS_FEEDS_FAST = {
-    # FinancialJuice — fast breaking news
-    "https://www.financialjuice.com/feed.ashx?xy=rss": "FIN_JUICE",
-}
+#  Source health
+# ═══════════════════════════════════════════════════════════════
 
-RSS_FEEDS_SLOW = {
-    # Trump & Policy
-    "https://news.google.com/rss/search?q=%22Donald+Trump%22+OR+POTUS+OR+Tariffs+when:1h": "WEB/RSS",
-    # Fed & Macro
-    "https://news.google.com/rss/search?q=Federal+Reserve+OR+CPI+OR+NFP+OR+Powell+when:1h": "WEB/RSS",
-    # General Finance
-    "https://finance.yahoo.com/news/rssindex": "WEB/RSS",
-    # Geopolitics
-    "https://news.google.com/rss/search?q=geopolitics+OR+military+OR+war+OR+sanctions+when:1h": "WEB/RSS",
-    # Commodities
-    "https://news.google.com/rss/search?q=OPEC+OR+oil+price+OR+gold+price+OR+crude+when:1h": "WEB/RSS",
-}
+@dataclass
+class SourceHealth:
+    source_id: str
+    last_ok: Optional[str] = None        # ISO UTC of last successful poll
+    last_error: Optional[str] = None     # last error message
+    last_error_at: Optional[str] = None
+    last_status: Optional[int] = None    # last HTTP status
+    items_seen: int = 0                  # new (unseen) entries observed
+    items_emitted: int = 0               # entries that passed filters and were emitted
+    polls: int = 0
+    consecutive_failures: int = 0
+    total_failures: int = 0
+    next_poll_in: float = 0.0            # seconds until next poll
+    # conditional-GET validators (not exposed)
+    etag: Optional[str] = field(default=None, repr=False)
+    last_modified: Optional[str] = field(default=None, repr=False)
+
+    def record_ok(self, status: int = 200):
+        self.polls += 1
+        self.last_ok = utc_now_iso()
+        self.last_status = status
+        self.consecutive_failures = 0
+
+    def record_failure(self, message: str, status: Optional[int] = None):
+        self.polls += 1
+        self.consecutive_failures += 1
+        self.total_failures += 1
+        self.last_error = message[:200]
+        self.last_error_at = utc_now_iso()
+        self.last_status = status
+
+    @property
+    def status(self) -> str:
+        if self.polls == 0:
+            return "pending"
+        if self.consecutive_failures == 0:
+            return "ok"
+        return "degraded" if self.consecutive_failures < 5 else "down"
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d.pop("etag", None)
+        d.pop("last_modified", None)
+        d["status"] = self.status
+        return d
+
+
+source_health: Dict[str, SourceHealth] = {}
+telegram_health = SourceHealth("telegram")
+_telegram_active = False
+
+
+def get_health(source_id: str) -> SourceHealth:
+    h = source_health.get(source_id)
+    if h is None:
+        h = source_health[source_id] = SourceHealth(source_id)
+    return h
+
+
+def sources_snapshot() -> List[dict]:
+    """Registry + health, for GET /api/sources."""
+    out = []
+    for src in get_registry().values():
+        item = src.to_dict()
+        item.pop("strip_prefixes", None)
+        item["health"] = get_health(src.id).to_dict() if src.enabled else None
+        out.append(item)
+    if _telegram_active:
+        out.append({
+            "id": "telegram", "label": "Telegram channels", "url": "telegram://mtproto",
+            "poll_interval": 0, "reliability": 0.4, "enabled": True,
+            "category_hint": None, "group": "TELEGRAM",
+            "health": telegram_health.to_dict(),
+        })
+    return out
+
+
+def compute_backoff(poll_interval: float, consecutive_failures: int,
+                    max_backoff: float = MAX_BACKOFF_SEC) -> float:
+    """Delay before the next poll: poll_interval, doubled per consecutive failure, capped."""
+    if consecutive_failures <= 0:
+        return float(poll_interval)
+    return float(min(max_backoff, poll_interval * (2 ** min(consecutive_failures, 16))))
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Feed fetching / parsing
+# ═══════════════════════════════════════════════════════════════
+
+@dataclass
+class FeedItem:
+    title: str
+    link: str
+    published: Optional[datetime]   # timezone-aware UTC, or None
+    guid: str = ""
+
+
+@dataclass
+class FetchResult:
+    status: Optional[int]
+    body: Optional[bytes] = None
+    not_modified: bool = False
+    error: Optional[str] = None
+
+
+_WS = re.compile(r"\s+")
+_TAGS = re.compile(r"<[^>]+>")
+
+
+def clean_title(raw: str, strip_prefixes: tuple = ()) -> str:
+    t = unescape(_TAGS.sub(" ", raw or ""))
+    t = _WS.sub(" ", t).strip()
+    for p in strip_prefixes:
+        if t.startswith(p):
+            t = t[len(p):].strip()
+    return t
+
+
+def parse_feed(body: bytes) -> "tuple[List[FeedItem], bool]":
+    """
+    Parse feed bytes. Returns (items, parse_failed). parse_failed is True when
+    the document is not a feed at all (no entries and the parser flagged it).
+    """
+    parsed = feedparser.parse(body)
+    items: List[FeedItem] = []
+    for entry in parsed.entries:
+        title = getattr(entry, "title", "") or ""
+        if not title.strip():
+            continue
+        pub = None
+        tm = getattr(entry, "published_parsed", None) or getattr(entry, "updated_parsed", None)
+        if tm:
+            try:
+                pub = datetime.fromtimestamp(calendar.timegm(tm), tz=timezone.utc)
+            except (OverflowError, ValueError, OSError):
+                pub = None
+        items.append(FeedItem(
+            title=title,
+            link=getattr(entry, "link", "") or "",
+            published=pub,
+            guid=getattr(entry, "id", "") or "",
+        ))
+    failed = (not items) and bool(getattr(parsed, "bozo", False)) and not parsed.feed
+    return items, failed
+
+
+def _ssl_context():
+    try:
+        import ssl
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None  # fall back to the platform default
+
+
+async def fetch_feed(session: aiohttp.ClientSession, src: Source, health: SourceHealth) -> FetchResult:
+    """GET a feed with conditional headers. Never raises (except cancellation)."""
+    headers = {
+        "User-Agent": user_agent_for(src),
+        "Accept": "application/rss+xml,application/atom+xml,application/xml;q=0.9,*/*;q=0.8",
+    }
+    if health.etag:
+        headers["If-None-Match"] = health.etag
+    if health.last_modified:
+        headers["If-Modified-Since"] = health.last_modified
+    try:
+        async with session.get(src.url, headers=headers,
+                               timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            if resp.status == 304:
+                return FetchResult(304, not_modified=True)
+            if resp.status != 200:
+                return FetchResult(resp.status, error=f"HTTP {resp.status}")
+            body = await resp.read()
+            health.etag = resp.headers.get("ETag") or None
+            health.last_modified = resp.headers.get("Last-Modified") or None
+            return FetchResult(200, body=body)
+    except asyncio.TimeoutError:
+        return FetchResult(None, error="timeout")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # network, TLS, DNS ...
+        return FetchResult(None, error=f"{type(e).__name__}: {e}")
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Analysis plumbing
+# ═══════════════════════════════════════════════════════════════
+
+def _analyze(analyze_fn: Callable, text: str, group: str):
+    """Call analyze_fn and normalise to (category, sentiment, priority, impact)."""
+    res = analyze_fn(text, source=group)
+    if isinstance(res, tuple):
+        category, sentiment, priority = res[:3]
+        return category, sentiment, priority, 0
+    return res.category, res.sentiment, res.priority, getattr(res, "impact", 0)
+
+
+def build_headline(src: Source, title: str, link: str, published: Optional[datetime],
+                   analyze_fn: Callable) -> Optional[Headline]:
+    """Run the filter for one item. Returns None when the item is filtered out."""
+    category, sentiment, priority, impact = _analyze(analyze_fn, title, src.group)
+
+    if src.force_category and src.category_hint:
+        category = src.category_hint
+        if src.passthrough_priority is not None:
+            priority = src.passthrough_priority
+    elif category:
+        if src.passthrough_priority is not None:
+            priority = max(priority, src.passthrough_priority)
+    elif src.passthrough_priority is not None:
+        category = src.category_hint or "BREAKING"
+        priority = src.passthrough_priority
+    else:
+        return None
+
+    return Headline(
+        id=_make_id(f"{src.id}|{link or title}"),
+        timestamp=datetime.now().strftime("%H:%M:%S"),
+        source=src.group,
+        category=category,
+        sentiment=sentiment or "NEUTRAL",
+        title=(src.title_prefix + title)[:200].strip(),
+        url=link or None,
+        priority=priority,
+        source_id=src.id,
+        source_label=src.label,
+        reliability=src.reliability,
+        published=published.astimezone(timezone.utc).isoformat(timespec="seconds") if published else None,
+        impact=impact,
+    )
+
+
+async def process_items(src: Source, items: List[FeedItem], analyze_fn: Callable,
+                        health: SourceHealth, first_poll: bool,
+                        now: Optional[datetime] = None) -> int:
+    """
+    Turn parsed feed items into headlines and emit them.
+    Returns the number of headlines emitted. Old items (and, on the very first
+    poll, undated items) are recorded as seen but not emitted so a restart does
+    not replay stale news.
+    """
+    now = now or datetime.now(timezone.utc)
+    emitted = 0
+    for item in reversed(items):          # feeds are newest-first; emit oldest-first
+        title = clean_title(item.title, src.strip_prefixes)
+        if not title:
+            continue
+        key = f"{src.id}|{item.link or item.guid or title}"
+        if not seen_ids.add(key):
+            continue
+        health.items_seen += 1
+
+        if item.published is not None:
+            if now - item.published > MAX_ITEM_AGE:
+                continue
+        elif first_poll:
+            continue
+
+        headline = build_headline(src, title, item.link, item.published, analyze_fn)
+        if headline is None:
+            continue
+        await emit(headline)
+        health.items_emitted += 1
+        emitted += 1
+        logger.info(f"[{src.id}] {headline.category} | {headline.title[:80]}")
+    return emitted
+
+
+async def emit(headline: Headline):
+    """Single exit point for new headlines."""
+    await fan_out(headline)
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Per-source polling loop
+# ═══════════════════════════════════════════════════════════════
+
+async def poll_source_once(session: aiohttp.ClientSession, src: Source, analyze_fn: Callable,
+                           first_poll: bool) -> SourceHealth:
+    """One poll of one source; updates and returns its health record."""
+    health = get_health(src.id)
+    result = await fetch_feed(session, src, health)
+
+    if result.not_modified:
+        health.record_ok(304)
+        return health
+    if result.error or result.body is None:
+        health.record_failure(result.error or "empty response", result.status)
+        return health
+
+    try:
+        items, parse_failed = parse_feed(result.body)
+    except Exception as e:
+        health.record_failure(f"parse error: {e}", result.status)
+        return health
+    if parse_failed:
+        health.record_failure("response is not a parseable feed", result.status)
+        return health
+
+    health.record_ok(result.status or 200)
+    try:
+        await process_items(src, items, analyze_fn, health, first_poll)
+    except Exception as e:
+        logger.error(f"[{src.id}] processing error: {e}")
+    return health
+
+
+async def _source_loop(session: aiohttp.ClientSession, src: Source, analyze_fn: Callable):
+    health = get_health(src.id)
+    first_poll = True
+    await asyncio.sleep(random.uniform(0, min(5.0, src.poll_interval)))   # spread start-up load
+    while True:
+        try:
+            await poll_source_once(session, src, analyze_fn, first_poll)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            health.record_failure(f"unexpected: {e}")
+        if health.consecutive_failures == 0:
+            first_poll = False
+        delay = compute_backoff(src.poll_interval, health.consecutive_failures)
+        delay *= random.uniform(0.9, 1.1)
+        health.next_poll_in = round(delay, 1)
+        if health.consecutive_failures:
+            logger.warning(
+                f"[{src.id}] failure #{health.consecutive_failures}: {health.last_error} "
+                f"- retry in {delay:.0f}s"
+            )
+        await asyncio.sleep(delay)
+
+
+async def rss_ingester(analyze_fn: Callable, sources: Optional[List[Source]] = None):
+    """Run one polling task per enabled source until cancelled."""
+    srcs = sources if sources is not None else enabled_sources()
+    logger.info(f"RSS ingester started - {len(srcs)} sources")
+    connector = aiohttp.TCPConnector(ssl=_ssl_context(), limit=40)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        tasks = [asyncio.create_task(_source_loop(session, s, analyze_fn), name=f"src:{s.id}")
+                 for s in srcs]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Telegram Ingester (optional)
+# ═══════════════════════════════════════════════════════════════
 
 TELEGRAM_CHANNELS = [
     'newrulesgeo', 'rybar_in_english', 'intelslava',
     'ClashReport', 'worldnews'
 ]
 
-
-# ═══════════════════════════════════════════════════════════════
-#  Helper: Fetch a single RSS/Atom feed
-# ═══════════════════════════════════════════════════════════════
-
-async def _fetch_feed(session: aiohttp.ClientSession, url: str):
-    """Fetch and parse a single RSS/Atom feed. Returns parsed feed or None."""
-    try:
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-            if resp.status == 200:
-                return feedparser.parse(await resp.text())
-            else:
-                logger.debug(f"RSS HTTP {resp.status} for {url[:60]}")
-    except asyncio.TimeoutError:
-        logger.debug(f"RSS timeout: {url[:60]}")
-    except Exception as e:
-        logger.debug(f"RSS error for {url[:60]}: {e}")
-    return None
-
-
-# ═══════════════════════════════════════════════════════════════
-#  RSS Ingester
-# ═══════════════════════════════════════════════════════════════
-
-async def _run_rss_loop(feeds_dict: dict, sleep_time: int, name: str, analyze_fn: Callable):
-    """Internal loop to fetch feeds continuously."""
-    logger.info(f"{name} started — monitoring {len(feeds_dict)} feeds every {sleep_time}s")
-    
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Accept': 'application/rss+xml,application/xml;q=0.9,*/*;q=0.8'
-    }
-    
-    async with aiohttp.ClientSession(headers=headers) as session:
-        while True:
-            try:
-                fetch_tasks = [_fetch_feed(session, url) for url in feeds_dict]
-                results = await asyncio.gather(*fetch_tasks, return_exceptions=True)
-                
-                for (url, source_label), result in zip(feeds_dict.items(), results):
-                    if isinstance(result, Exception) or not result:
-                        continue
-                    if not hasattr(result, 'entries'):
-                        continue
-                    
-                    for entry in result.entries:
-                        link = getattr(entry, 'link', '') or ''
-                        title = getattr(entry, 'title', '') or ''
-                        if not title:
-                            continue
-                        
-                        clean_title = title
-                        if source_label == 'FIN_JUICE' and clean_title.startswith('FinancialJuice: '):
-                            clean_title = clean_title[len('FinancialJuice: '):]
-                        
-                        hid = _make_id(link or clean_title)
-                        if hid in seen_ids:
-                            continue
-                        seen_ids.add(hid)
-                        
-                        category, sentiment, priority = analyze_fn(clean_title, source=source_label)
-                        if category:
-                            headline = Headline(
-                                id=hid,
-                                timestamp=datetime.now().strftime('%H:%M:%S'),
-                                source=source_label,
-                                category=category,
-                                sentiment=sentiment,
-                                title=clean_title[:200].strip(),
-                                url=link or None,
-                                priority=priority
-                            )
-                            await fan_out(headline)
-                            logger.info(f"[{source_label}] {category} | {clean_title[:80]}")
-                            
-            except Exception as e:
-                logger.error(f"{name} cycle error: {e}")
-            
-            await asyncio.sleep(sleep_time)
-
-async def fast_rss_ingester(queue: asyncio.Queue, analyze_fn: Callable):
-    """Polls high-priority API feeds (FinancialJuice) aggressively."""
-    await _run_rss_loop(RSS_FEEDS_FAST, sleep_time=3, name="Fast RSS Ingester", analyze_fn=analyze_fn)
-
-async def slow_rss_ingester(queue: asyncio.Queue, analyze_fn: Callable):
-    """Polls bulk aggregator feeds (Google) gently to avoid rate limits."""
-    await _run_rss_loop(RSS_FEEDS_SLOW, sleep_time=30, name="Slow RSS Ingester", analyze_fn=analyze_fn)
-
-
-# ═══════════════════════════════════════════════════════════════
-#  SEC EDGAR Ingester
-# ═══════════════════════════════════════════════════════════════
-
-SEC_EDGAR_ATOM = (
-    "https://www.sec.gov/cgi-bin/browse-edgar"
-    "?action=getcurrent&type=8-K&dateb="
-    "&owner=include&count=20&search_text=&start=0&output=atom"
+_TELEGRAM_SRC = Source(
+    id="telegram", label="Telegram channels", url="https://t.me/",
+    poll_interval=1, reliability=0.4, group="TELEGRAM",
 )
 
-async def sec_edgar_ingester(queue: asyncio.Queue, analyze_fn: Callable):
-    """
-    Polls SEC EDGAR for latest 8-K filings (material corporate events).
-    Uses the official Atom feed — no API key required.
-    """
-    headers = {
-        'User-Agent': 'SquawkBox/1.0 (squawkbox@proton.me)',
-        'Accept': 'application/atom+xml,application/xml'
-    }
-    logger.info("SEC EDGAR Ingester started — polling 8-K filings every 30s")
-    
-    async with aiohttp.ClientSession(headers=headers) as session:
-        while True:
-            try:
-                feed = await _fetch_feed(session, SEC_EDGAR_ATOM)
-                if feed and hasattr(feed, 'entries'):
-                    for entry in feed.entries:
-                        title = getattr(entry, 'title', '') or ''
-                        link = getattr(entry, 'link', '') or ''
-                        if not title:
-                            continue
-                        
-                        hid = _make_id(link or title)
-                        if hid in seen_ids:
-                            continue
-                        seen_ids.add(hid)
-                        
-                        # SEC filings are always categorized as SEC_FILING
-                        _, sentiment, _ = analyze_fn(title, source='SEC_EDGAR')
-                        headline = Headline(
-                            id=hid,
-                            timestamp=datetime.now().strftime('%H:%M:%S'),
-                            source='SEC_EDGAR',
-                            category='SEC_FILING',
-                            sentiment=sentiment or 'NEUTRAL',
-                            title=f"SEC 8-K: {title[:180].strip()}",
-                            url=link or None,
-                            priority=1
-                        )
-                        await fan_out(headline)
-                        logger.info(f"[SEC_EDGAR] {title[:80]}")
-                        
-            except Exception as e:
-                logger.debug(f"SEC EDGAR error: {e}")
-            
-            await asyncio.sleep(30)
-
-
-# ═══════════════════════════════════════════════════════════════
-#  Telegram Ingester
-# ═══════════════════════════════════════════════════════════════
 
 async def telegram_ingester(queue: asyncio.Queue, analyze_fn: Callable,
-                             api_id: int, api_hash: str):
+                            api_id: int, api_hash: str):
     """
     Listens to Telegram channels via MTProto.
-    Requires Telethon and valid Telegram API credentials.
-    Reuses the existing 'terminal_session' if available to avoid re-authentication.
+    Requires Telethon, valid Telegram API credentials and an already
+    authorized session file. Skips itself (info log) when any of that is missing.
     """
+    global _telegram_active
     try:
         from telethon import TelegramClient, events
     except ImportError:
         logger.info("Telethon not installed - Telegram ingester disabled")
         return
-    
+
     # Session file: TG_SESSION env (default "terminal_session") next to this module.
     # The session must already be authorized (see legacy/main.py for first-time login).
     session_name = os.getenv('TG_SESSION', 'terminal_session')
@@ -262,46 +514,46 @@ async def telegram_ingester(queue: asyncio.Queue, analyze_fn: Callable,
         return
 
     client = TelegramClient(session_path, api_id, api_hash)
-    
+
     try:
         # Connect without prompting for phone number
         await client.connect()
-        
+
         if not await client.is_user_authorized():
             logger.info("Telegram session not authorized - Telegram ingester skipped (run legacy/main.py to log in)")
             await client.disconnect()
             return
-            
+
     except Exception as e:
         logger.warning(f"Telegram connection failed - ingester skipped: {e}")
         return
-    
-    logger.info(f"Telegram Ingester started — listening to {len(TELEGRAM_CHANNELS)} channels")
-    
+
+    _telegram_active = True
+    telegram_health.record_ok()
+    logger.info(f"Telegram Ingester started - listening to {len(TELEGRAM_CHANNELS)} channels")
+
     @client.on(events.NewMessage(chats=TELEGRAM_CHANNELS))
     async def _handler(event):
         text = event.message.message or ''
         if not text or len(text) < 10:
             return
-        
-        hid = _make_id(text)
-        if hid in seen_ids:
+
+        clean_text = text.replace('\n', ' | ').strip()
+        if not seen_ids.add(f"telegram|{_make_id(text)}"):
             return
-        seen_ids.add(hid)
-        
-        category, sentiment, priority = analyze_fn(text, source='TELEGRAM')
-        if category:
-            clean_text = text.replace('\n', ' | ')
-            headline = Headline(
-                id=hid,
-                timestamp=datetime.now().strftime('%H:%M:%S'),
-                source='TELEGRAM',
-                category=category,
-                sentiment=sentiment,
-                title=clean_text[:200].strip(),
-                priority=priority
-            )
-            await fan_out(headline)
-            logger.info(f"[TELEGRAM] {category} | {clean_text[:80]}")
-    
-    await client.run_until_disconnected()
+        telegram_health.items_seen += 1
+        telegram_health.record_ok()
+
+        headline = build_headline(_TELEGRAM_SRC, clean_text, "", None, analyze_fn)
+        if headline is None:
+            return
+        headline.id = _make_id(text)
+        await emit(headline)
+        telegram_health.items_emitted += 1
+        logger.info(f"[TELEGRAM] {headline.category} | {clean_text[:80]}")
+
+    try:
+        await client.run_until_disconnected()
+    finally:
+        _telegram_active = False
+        await client.disconnect()
