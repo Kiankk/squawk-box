@@ -317,6 +317,23 @@ reject rejects plan plans misreport misreported erroneous error
 """.split())
 
 
+# A DATA_RELEASE card is only withdrawn by an explicit revision/correction of the same figure.
+RELEASE_REVISION = re.compile(r"\b(?:revis(?:es?|ed|ions?)|corrects?|corrected|corrections?|restates?|restated)\b", re.I)
+
+
+def _same_indicator(a_title: str, b_title: str) -> bool:
+    """Headline vs core-headline (CPI / core CPI) are different indicators."""
+    a, b = dedup.tokenize(a_title), dedup.tokenize(b_title)
+    return ("core" in a) == ("core" in b)
+
+
+def _different_figures(a_title: str, b_title: str) -> bool:
+    """Both headlines quote numbers and share none: different figures mean different stories (as dedup.similarity)."""
+    a = {t for t in dedup.tokenize(a_title) if any(ch.isdigit() for ch in t)}
+    b = {t for t in dedup.tokenize(b_title) if any(ch.isdigit() for ch in t)}
+    return bool(a and b and not (a & b))
+
+
 def has_retraction_marker(title: str) -> bool:
     return bool(RETRACTION.search(title or ""))
 
@@ -811,10 +828,16 @@ class CardEngine:
             containment, shared = story_overlap(title, card.headline)
             if containment < 0.6 or shared < 2:
                 continue
-            if marker:
+            if card.origin == "data_release":
+                # A second release (core CPI after CPI, a new print of anything) is never a contradiction or a retraction.
+                if not (RELEASE_REVISION.search(title or "") and _same_indicator(title, card.headline)):
+                    continue
                 kind = "retraction"
                 strong = reliability >= 0.7 or reliability >= card.source_reliability
-            elif dedup.polarity_conflict(norm, dedup.normalize(card.headline)):
+            elif marker:
+                kind = "retraction"
+                strong = reliability >= 0.7 or reliability >= card.source_reliability
+            elif dedup.polarity_conflict(norm, dedup.normalize(card.headline)) and not _different_figures(title, card.headline):
                 kind = "contradiction"
                 strong = reliability >= card.source_reliability
             else:

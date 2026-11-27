@@ -88,13 +88,13 @@ class CardService:
             if inval:
                 self._retracting.add(h.id)
                 events += await self._publish(inval)
-            if not inval:
-                for rel in getattr(h, "releases", []) or []:
-                    if rel.get("duplicate") or not rel.get("actionable"):
-                        continue
-                    events += await self.publish_card(sc.release_card(rel, h, self.cfg))
-                if not events and (getattr(h, "filing", None) or getattr(h, "watchlist_hits", None)):
-                    events += await self.publish_card(sc.entity_card(h, self.cfg))
+            # An invalidation never suppresses a data-release card: a release is its own event.
+            for rel in getattr(h, "releases", []) or []:
+                if rel.get("duplicate") or not rel.get("actionable"):
+                    continue
+                events += await self.publish_card(sc.release_card(rel, h, self.cfg))
+            if not events and not inval and (getattr(h, "filing", None) or getattr(h, "watchlist_hits", None)):
+                events += await self.publish_card(sc.entity_card(h, self.cfg))
         except Exception as e:
             logger.warning(f"Card fast path failed for {getattr(h, 'id', '?')}: {e}")
         return events

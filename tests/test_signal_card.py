@@ -496,3 +496,28 @@ async def test_service_does_not_count_a_merged_headline_twice(svc):
     assert [e["type"] for e in first] == ["card"] and [e["type"] for e in second] == ["card_update"]
     assert second[0]["card"]["confirmations"] == 2
     assert await svc.on_signal(h2, None) == []                                     # already merged: no double count
+
+
+async def test_second_release_neither_invalidates_nor_is_suppressed(svc):
+    first = hl("US CPI y/y 3.4% vs 3.1% exp (prev 3.2%)", hid="cpi", category="MACRO_DATA")
+    first.releases.append({**release_dict("US CPI y/y 3.4% vs 3.1% exp (prev 3.2%)"), "duplicate": False})
+    second_title = "US CORE CPI y/y 3.1% vs 3.4% exp (prev 3.2%) below forecast"
+    second = hl(second_title, hid="core", category="MACRO_DATA", ms=T0 + 1000)
+    second.releases.append({**release_dict(second_title), "duplicate": False})
+    e1 = await svc.on_headline(first)
+    e2 = await svc.on_headline(second)
+    assert [e["type"] for e in e1] == ["card"]
+    assert e2[0]["type"] == "card"
+    assert all(c.status == "active" for c in svc.engine.cards())
+    assert len(svc.engine.cards()) == 2
+    assert not any(e["card"]["status"] == "invalidated" for e in svc.seen)
+
+
+def test_release_card_only_withdrawn_by_explicit_revision():
+    eng = sc.CardEngine(CFG, clock=lambda: T0 / 1000.0)
+    card = sc.release_card(release_dict(), hl("US CPI y/y 3.4% vs 3.1% exp (prev 3.2%)", category="MACRO_DATA"), CFG)
+    eng.add(card)
+    assert eng.process_headline("US CORE CPI y/y 3.1% vs 3.4% exp (prev 3.2%) below forecast", "x", "S", 0.99, now_ms=T0 + 10) == []
+    assert eng.process_headline("US CORE CPI y/y corrected to 3.0%", "y", "S", 0.99, now_ms=T0 + 20) == []
+    ev = eng.process_headline("US CPI y/y revised to 3.2% from 3.4% in correction", "z", "S", 0.99, now_ms=T0 + 30)
+    assert [c.status for _, c in ev] == ["invalidated"]

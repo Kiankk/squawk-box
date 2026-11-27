@@ -97,6 +97,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A second data release cancelled the first's card and lost its own.** DATA_RELEASE cards are no longer invalidated by contradiction
+  matching (CPI then core CPI, or any new print), only by an explicit revision or correction of the same indicator; an invalidation
+  can no longer suppress a release card; the contradiction check ignores headlines whose figures differ, as dedup does.
 - **The paid card feed was readable without a key.** `GET /api/cards`, `/api/briefing`, `/api/track-record` and the other dashboard read routes, plus the `/ws` card feed, now require `X-API-Key` when `SQUAWK_API_KEY` is set (or `SQUAWK_REQUIRE_AUTH_READS=1`). `/ws` takes the key as a header or a first `{"type":"auth"}` message; the dashboard sends its stored key. `/api/health` stays open. Default localhost behaviour is unchanged.
 
 - **Binance algo orders.** Stop and take-profit orders are algo orders in ccxt>=4.5; cancel, fetch and list now pass
