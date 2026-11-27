@@ -83,3 +83,42 @@ def test_helpers():
     assert similarity("", frozenset(), "a", frozenset({"a"})) == 0.0
     with pytest.raises(ValueError):
         Deduper(threshold=0)
+
+
+# ═══ polarity / negation guards ════════════════════════════════════
+
+@pytest.mark.parametrize("a,b", [
+    ("Fed raises interest rates by 25 basis points", "Fed cuts interest rates by 25 basis points"),
+    ("Iran agrees to ceasefire with Israel, officials say", "Iran rejects ceasefire with Israel, officials say"),
+    ("China lifts tariffs on US goods, ministry says", "China raises tariffs on US goods, ministry says"),
+    ("Powell says no rate cut in September", "Powell says rate cut in September"),
+    ("Fed hikes rates at July meeting", "Fed cuts rates at July meeting"),
+    ("Dollar index rises against yen on Fed outlook", "Dollar index falls against yen on Fed outlook"),
+    ("Kremlin denies talks with Washington on Ukraine deal", "Kremlin confirms talks with Washington on Ukraine deal"),
+    ("ECB does not cut rates, Lagarde says in Frankfurt", "ECB cuts rates, Lagarde says in Frankfurt"),
+])
+def test_opposite_meaning_headlines_are_not_merged(a, b):
+    d = Deduper(clock=Clock())
+    assert d.check(H("1", a, "a")) is None
+    assert d.check(H("2", b, "b")) is None
+    assert d.check(H("3", b.upper(), "c")) is not None        # but the same story still merges
+
+
+@pytest.mark.parametrize("a,b", [
+    ("Fed raises interest rates by 25 basis points", "Federal Reserve raises rates by 25 basis points - Reuters"),
+    ("Fed hikes rates by 25 basis points", "Fed raises rates by 25 basis points"),
+    ("Iran rejects ceasefire proposal from Israel", "Iran rejects Israeli ceasefire proposal"),
+    ("Powell says no rate cut in September", "Powell: no rate cut in September, says Fed chair"),
+    ("Oil jumps 3% as OPEC+ agrees surprise output cut", "Oil surges 3% as OPEC+ agrees surprise output cut"),
+])
+def test_true_paraphrases_still_merge(a, b):
+    d = Deduper(clock=Clock())
+    first = H("1", a, "a")
+    assert d.check(first) is None
+    assert d.check(H("2", b, "b")) is first
+
+
+def test_contracted_negation_blocks_merge():
+    d = Deduper(clock=Clock())
+    assert d.check(H("1", "Fed doesn't plan a rate cut in September, Powell says", "a")) is None
+    assert d.check(H("2", "Fed plans a rate cut in September, Powell says", "b")) is None

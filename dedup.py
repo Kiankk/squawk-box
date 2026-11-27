@@ -9,7 +9,10 @@ headline is a fuzzy match of one already seen, merges it into the first one
 and records the confirmation instead of letting it through a second time.
 
 Similarity is a token-set Jaccard score, with containment and difflib
-fallbacks, plus a numeric guard so "CPI 0.4%" never merges with "CPI 0.3%".
+fallbacks, plus guards so look-alike headlines with a different meaning never
+merge: a numeric guard ("CPI 0.4%" vs "CPI 0.3%"), a negation guard ("says no
+rate cut" vs "says rate cut"), an antonym guard ("raises" vs "cuts", "agrees"
+vs "rejects") and a sentiment-sign guard.
 """
 
 import os
@@ -62,6 +65,65 @@ def tokenize(title: str) -> FrozenSet[str]:
     return frozenset(toks)
 
 
+# ─── polarity guards ─────────────────────────────────────────────
+# Words that flip a headline's meaning. Matched on the normalised *words* (not the tokens), because
+# "no", "not", "up" and "down" are stopwords and so invisible to the Jaccard score.
+_NEGATION_WORDS = frozenset("""
+no not never none neither nor without cannot deny denies denied denying refuses refused rules ruled
+""".split())
+_CONTRACTED_NEG = re.compile(r"\b\w+n t\b")  # "doesn't" -> "doesn t" after punctuation stripping
+
+_UP = frozenset("""
+raise hike increase boost rise jump surge soar gain rally climb higher up above beat top extend expand
+impose launch approve agree accept confirm buy upgrade hawkish rebound advance start resume win open
+""".split())
+_DOWN = frozenset("""
+cut lower reduce slash trim fall drop plunge slump sink decline tumble down below miss fail downgrade
+dovish reject refuse cancel scrap withdraw sell end halt suspend ease pause delay postpone remove lift
+waive abandon close lose
+""".split())
+
+
+def _forms(word: str):
+    """Candidate base forms of an inflected word ("raises", "raised", "raising" -> "raise")."""
+    yield word
+    for suf, add in (("ing", ""), ("ing", "e"), ("es", ""), ("s", ""), ("ed", ""), ("ed", "e"), ("d", "")):
+        if word.endswith(suf) and len(word) > len(suf) + 1:
+            yield word[: -len(suf)] + add
+    for suf in ("ing", "ed"):                              # doubled consonant: cutting -> cut, dropped -> drop
+        base = word[: -len(suf)]
+        if word.endswith(suf) and len(base) > 2 and base[-1] == base[-2]:
+            yield base[:-1]
+
+
+def _polarity(words) -> tuple:
+    up, down = set(), set()
+    for w in words:
+        for f in _forms(w):
+            if f in _UP:
+                up.add(w)
+                break
+            if f in _DOWN:
+                down.add(w)
+                break
+    return up, down
+
+
+def _negated(norm: str, words) -> bool:
+    return bool(_NEGATION_WORDS & set(words)) or bool(_CONTRACTED_NEG.search(norm))
+
+
+def polarity_conflict(a_norm: str, b_norm: str) -> bool:
+    """True when two otherwise-similar headlines say opposite things (negation or antonym verbs)."""
+    a_words, b_words = set(a_norm.split()), set(b_norm.split())
+    if _negated(a_norm, a_words) != _negated(b_norm, b_words):
+        return True
+    a_only, b_only = a_words - b_words, b_words - a_words
+    a_up, a_down = _polarity(a_only)
+    b_up, b_down = _polarity(b_only)
+    return bool((a_up and b_down and not a_down and not b_up) or (a_down and b_up and not a_up and not b_down))
+
+
 def similarity(a_norm: str, a_tok: FrozenSet[str], b_norm: str, b_tok: FrozenSet[str]) -> float:
     """Similarity in [0, 1] between two normalised headlines."""
     if not a_tok or not b_tok:
@@ -71,6 +133,9 @@ def similarity(a_norm: str, a_tok: FrozenSet[str], b_norm: str, b_tok: FrozenSet
     a_num = {t for t in a_tok if _HAS_DIGIT.search(t)}
     b_num = {t for t in b_tok if _HAS_DIGIT.search(t)}
     if a_num and b_num and not (a_num & b_num):
+        return 0.0
+
+    if polarity_conflict(a_norm, b_norm):
         return 0.0
 
     inter = len(a_tok & b_tok)
@@ -83,7 +148,7 @@ def similarity(a_norm: str, a_tok: FrozenSet[str], b_norm: str, b_tok: FrozenSet
         containment = inter / smaller
         if containment >= 0.9:
             best = max(best, 0.9 * containment)
-    if best < 0.9 and a_norm and b_norm:
+    if best < 0.9 and jaccard >= 0.5 and a_norm and b_norm:   # char-level fuzz only on top of real token overlap
         ratio = SequenceMatcher(None, a_norm, b_norm).ratio()
         best = max(best, ratio)
     return best
@@ -97,14 +162,22 @@ def combined_reliability(values) -> float:
     return round(1.0 - p_wrong, 4)
 
 
+def _sentiment_sign(title: str) -> int:
+    """-1 / 0 / +1 from the keyword sentiment lexicon (0 = neutral or weak)."""
+    from filters import sentiment_score
+    score = sentiment_score(title or "")
+    return 1 if score >= 0.75 else -1 if score <= -0.75 else 0
+
+
 class _Entry:
-    __slots__ = ("headline", "norm", "tokens", "ts", "reliabilities")
+    __slots__ = ("headline", "norm", "tokens", "ts", "reliabilities", "sentiment")
 
     def __init__(self, headline: "Headline", norm: str, tokens: FrozenSet[str], ts: float):
         self.headline = headline
         self.norm = norm
         self.tokens = tokens
         self.ts = ts
+        self.sentiment = _sentiment_sign(headline.title)
         self.reliabilities = {headline.source_id or headline.source: headline.reliability}
 
 
@@ -148,6 +221,7 @@ class Deduper:
 
         norm = normalize(headline.title)
         toks = tokenize(headline.title)
+        sent = _sentiment_sign(headline.title)
 
         best: Optional[_Entry] = None
         best_score = 0.0
@@ -155,6 +229,8 @@ class Deduper:
             if entry.headline.id == headline.id:
                 best, best_score = entry, 1.0
                 break
+            if sent and entry.sentiment and sent != entry.sentiment:
+                continue                                    # opposite tone: never the same story
             score = similarity(norm, toks, entry.norm, entry.tokens)
             if score >= self.threshold and score > best_score:
                 best, best_score = entry, score

@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
   just after midnight is booked on the new day instead of being wiped by the next reset (also fixes the backtest).
 - **Rules sentiment.** Bare `prices` no longer counts as an inflation word, so "Oil prices surge" / "Gold prices surge" are
   LONG for that instrument instead of SHORT (consumer/producer/import/retail prices still count as inflation).
+- **Dedup polarity.** Headlines are no longer merged when they differ by a negation ("no rate cut" vs "rate cut"), an
+  antonym verb ("raises"/"cuts", "agrees"/"rejects", "lifts"/"raises"), or opposite keyword sentiment; the difflib
+  fallback now needs at least 0.5 token Jaccard overlap.
 
 ## [2.2.0]
 
