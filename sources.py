@@ -30,6 +30,7 @@ def bot_user_agent() -> str:
 
 VALID_GROUPS = ("FIN_JUICE", "WEB/RSS", "SEC_EDGAR", "TELEGRAM")
 VALID_UA_PROFILES = ("browser", "bot")
+VALID_TIERS = ("normal", "fast")
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,11 @@ class Source:
     force_category: bool = False         # always use category_hint instead of the filter result
     title_prefix: str = ""               # display prefix added to titles (e.g. "SEC 8-K: ")
     strip_prefixes: tuple = ()           # prefixes removed from raw titles
+    # Polling tier. "fast" sources use `fast_interval` (seconds) instead of `poll_interval` unless
+    # SQUAWK_FAST_TIER=0; `stagger` runs that many pollers offset by interval/stagger (see polling.py).
+    tier: str = "normal"
+    fast_interval: Optional[float] = None
+    stagger: int = 1
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -67,23 +73,25 @@ def _build_sources() -> List[Source]:
         # ─── Fast curated squawk ──────────────────────────────
         Source("finjuice", "FinancialJuice", "https://www.financialjuice.com/feed.ashx?xy=rss",
                poll_interval=5, reliability=0.80, group="FIN_JUICE", category_hint="BREAKING",
-               passthrough_priority=2, strip_prefixes=("FinancialJuice: ",)),
+               passthrough_priority=2, strip_prefixes=("FinancialJuice: ",),
+               tier="fast", fast_interval=6, stagger=2),
         Source("investinglive", "investingLive (ForexLive)", "https://investinglive.com/feed",
-               poll_interval=15, reliability=0.80, category_hint="MARKET_FLOW"),
+               poll_interval=15, reliability=0.80, category_hint="MARKET_FLOW",
+               tier="fast", fast_interval=10),
 
         # ─── Official sources ─────────────────────────────────
         Source("fed_monetary", "Federal Reserve - Monetary Policy", "https://www.federalreserve.gov/feeds/press_monetary.xml",
                poll_interval=20, reliability=0.99, user_agent="bot", category_hint="FED_SPEAK",
-               passthrough_priority=3),
+               passthrough_priority=3, tier="fast", fast_interval=10),
         Source("fed_press", "Federal Reserve - Press Releases", "https://www.federalreserve.gov/feeds/press_all.xml",
                poll_interval=30, reliability=0.98, user_agent="bot", category_hint="FED_SPEAK",
-               passthrough_priority=1),
+               passthrough_priority=1, tier="fast", fast_interval=15),
         Source("fed_speeches", "Federal Reserve - Speeches", "https://www.federalreserve.gov/feeds/speeches.xml",
                poll_interval=60, reliability=0.98, user_agent="bot", category_hint="FED_SPEAK",
                passthrough_priority=2),
         Source("ecb_press", "European Central Bank - Press", "https://www.ecb.europa.eu/rss/press.html",
                poll_interval=60, reliability=0.97, user_agent="bot", category_hint="CENTRAL_BANKS",
-               passthrough_priority=2),
+               passthrough_priority=2, tier="fast", fast_interval=30),
         Source("boe_news", "Bank of England - News", "https://www.bankofengland.co.uk/rss/news",
                poll_interval=120, reliability=0.96, user_agent="bot", category_hint="CENTRAL_BANKS",
                passthrough_priority=1),
@@ -92,10 +100,10 @@ def _build_sources() -> List[Source]:
                passthrough_priority=1),
         Source("bls_cpi", "BLS - Consumer Price Index", "https://www.bls.gov/feed/cpi.rss",
                poll_interval=30, reliability=0.99, user_agent="bot", category_hint="MACRO_DATA",
-               passthrough_priority=3),
+               passthrough_priority=3, tier="fast", fast_interval=20),
         Source("bls_empsit", "BLS - Employment Situation", "https://www.bls.gov/feed/empsit.rss",
                poll_interval=30, reliability=0.99, user_agent="bot", category_hint="MACRO_DATA",
-               passthrough_priority=3),
+               passthrough_priority=3, tier="fast", fast_interval=20),
         Source("bls_latest", "BLS - Latest Numbers", "https://www.bls.gov/feed/bls_latest.rss",
                poll_interval=60, reliability=0.99, user_agent="bot", category_hint="MACRO_DATA",
                passthrough_priority=2),
@@ -220,6 +228,14 @@ def validate_source(src: Source) -> None:
         raise SourceValidationError(f"{src.id}: unknown group {src.group!r}")
     if src.user_agent not in VALID_UA_PROFILES:
         raise SourceValidationError(f"{src.id}: unknown user_agent profile {src.user_agent!r}")
+    if src.tier not in VALID_TIERS:
+        raise SourceValidationError(f"{src.id}: unknown tier {src.tier!r}")
+    if src.tier == "fast" and (src.fast_interval is None or src.fast_interval < 1):
+        raise SourceValidationError(f"{src.id}: fast tier needs fast_interval >= 1s")
+    if src.tier == "normal" and src.fast_interval is not None:
+        raise SourceValidationError(f"{src.id}: fast_interval is only valid for tier='fast'")
+    if not (1 <= src.stagger <= 4):
+        raise SourceValidationError(f"{src.id}: stagger must be 1..4, got {src.stagger}")
     if src.passthrough_priority is not None and src.passthrough_priority not in (0, 1, 2, 3):
         raise SourceValidationError(f"{src.id}: passthrough_priority must be 0..3")
 

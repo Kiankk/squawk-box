@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Adaptive fast-lane polling.** Sources carry a `tier` (`normal`/`fast`), a `fast_interval` and a `stagger`. Official
+  sources (Fed, ECB, BLS) and FinancialJuice / investingLive are in the fast tier. `stagger=N` runs N pollers offset by
+  interval/N that share one set of ETag/Last-Modified validators, so a new item is noticed after about interval/N.
+  Delays carry +/-10% jitter, back off exponentially on failures, honour `Retry-After`, and an HTTP 429 raises a
+  per-source throttle level (slower than the normal interval, decays after 10 good polls). `SQUAWK_FAST_TIER=0` turns the
+  tier off. `/api/sources` shows `tier`, `effective_interval` and `throttle_level`.
+
 - **Latency instrumentation.** Every headline records its published time (when the feed gives a trustworthy one),
   first-seen time (UTC, ms, taken when the response arrives) and pipeline stamps (`ingested`, `classified`, `deduped`,
   `broadcast`, `signalled`). `detect_lag_ms` (first-seen minus published) and `pipeline_ms` (broadcast minus first-seen)

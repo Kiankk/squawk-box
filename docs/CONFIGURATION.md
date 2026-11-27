@@ -71,6 +71,8 @@ read from the environment are edited in the file.
 | `SQUAWK_MAX_ITEM_AGE_MIN` | `180` | Feed items older than this are ignored. |
 | `SQUAWK_LATENCY_MAX_LAG_SEC` | `3600` | A source's published time older than this (relative to when we first saw the item) is treated as backlog, not detection latency, and gives no `detect_lag_ms`. |
 | `SQUAWK_LATENCY_RETENTION_HOURS` | `168` | How long latency rows are kept in SQLite (pruned at startup). |
+| `SQUAWK_FAST_TIER` | `1` | `0` switches the fast polling tier off: every source then polls at its normal `poll_interval` with a single poller. |
+| `SQUAWK_FAST_MIN_INTERVAL_SEC` | `3` | Floor (seconds, minimum 1) for any fast-tier poller, whatever the registry says. |
 | `TG_API_ID`, `TG_API_HASH` | empty | Telegram user-session ingester (optional; needs both, from my.telegram.org). |
 | `TG_SESSION` | `terminal_session` | Telethon session file name. |
 

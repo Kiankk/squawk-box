@@ -13,7 +13,6 @@ import calendar
 import hashlib
 import logging
 import os
-import random
 import re
 from collections import OrderedDict
 from dataclasses import dataclass, asdict, field
@@ -25,7 +24,9 @@ import aiohttp
 import feedparser
 
 import latency
+import polling
 from dedup import Deduper
+from polling import compute_backoff  # noqa: F401  (re-exported for callers and tests)
 from sources import Source, enabled_sources, get_registry, user_agent_for
 
 logger = logging.getLogger("squawkbox.ingestion")
@@ -129,7 +130,7 @@ deduper = Deduper.from_env()
 seen_ids = LRUSet(20000)
 
 MAX_ITEM_AGE = timedelta(minutes=int(os.getenv("SQUAWK_MAX_ITEM_AGE_MIN", "180")))
-MAX_BACKOFF_SEC = 900.0
+MAX_BACKOFF_SEC = polling.MAX_BACKOFF_SEC
 
 
 async def fan_out(headline: Headline):
@@ -161,6 +162,8 @@ class SourceHealth:
     total_failures: int = 0
     next_poll_in: float = 0.0            # seconds until next poll
     retry_after: float = 0.0             # server-requested minimum delay (429/503)
+    throttle_level: int = 0              # raised by HTTP 429, multiplies the poll interval (polling.py)
+    ok_streak: int = 0                   # consecutive successful polls since the last failure
     # conditional-GET validators (not exposed)
     etag: Optional[str] = field(default=None, repr=False)
     last_modified: Optional[str] = field(default=None, repr=False)
@@ -170,9 +173,16 @@ class SourceHealth:
         self.last_ok = utc_now_iso()
         self.last_status = status
         self.consecutive_failures = 0
+        self.ok_streak += 1
+        if self.throttle_level and self.ok_streak >= polling.OK_STREAK_TO_RELAX:
+            self.throttle_level -= 1                 # the host has tolerated us for a while: speed back up one step
+            self.ok_streak = 0
 
     def record_failure(self, message: str, status: Optional[int] = None):
         self.polls += 1
+        self.ok_streak = 0
+        if status == 429:
+            self.throttle_level = min(polling.MAX_THROTTLE_LEVEL, self.throttle_level + 1)
         self.consecutive_failures += 1
         self.total_failures += 1
         self.last_error = message[:200]
@@ -210,10 +220,12 @@ def get_health(source_id: str) -> SourceHealth:
 def sources_snapshot() -> List[dict]:
     """Registry + health, for GET /api/sources."""
     out = []
+    settings = polling.PollSettings.from_env()
     for src in get_registry().values():
         item = src.to_dict()
         item.pop("strip_prefixes", None)
         item["health"] = get_health(src.id).to_dict() if src.enabled else None
+        item["effective_interval"] = round(polling.effective_interval(src, settings), 2)
         out.append(item)
     if _telegram_active:
         out.append({
@@ -223,14 +235,6 @@ def sources_snapshot() -> List[dict]:
             "health": telegram_health.to_dict(),
         })
     return out
-
-
-def compute_backoff(poll_interval: float, consecutive_failures: int,
-                    max_backoff: float = MAX_BACKOFF_SEC) -> float:
-    """Delay before the next poll: poll_interval, doubled per consecutive failure, capped."""
-    if consecutive_failures <= 0:
-        return float(poll_interval)
-    return float(min(max_backoff, poll_interval * (2 ** min(consecutive_failures, 16))))
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -500,10 +504,16 @@ async def poll_source_once(session: aiohttp.ClientSession, src: Source, analyze_
     return health
 
 
-async def _source_loop(session: aiohttp.ClientSession, src: Source, analyze_fn: Callable):
+async def _source_loop(session: aiohttp.ClientSession, src: Source, analyze_fn: Callable,
+                       worker: int = 0, settings: Optional[polling.PollSettings] = None):
+    """
+    One poller of `src`. Sources with `stagger` > 1 run several of these (worker 0..N-1), offset by
+    interval/N, sharing one SourceHealth and therefore one set of ETag/Last-Modified validators.
+    """
+    settings = settings or polling.PollSettings.from_env()
     health = get_health(src.id)
     first_poll = True
-    await asyncio.sleep(random.uniform(0, min(5.0, src.poll_interval)))   # spread start-up load
+    await asyncio.sleep(polling.start_offset(src, worker, settings))   # spread start-up load, set stagger phase
     while True:
         try:
             await poll_source_once(session, src, analyze_fn, first_poll)
@@ -513,8 +523,7 @@ async def _source_loop(session: aiohttp.ClientSession, src: Source, analyze_fn: 
             health.record_failure(f"unexpected: {e}")
         if health.consecutive_failures == 0:
             first_poll = False
-        delay = compute_backoff(src.poll_interval, health.consecutive_failures)
-        delay = max(delay * random.uniform(0.9, 1.1), health.retry_after)
+        delay = polling.next_delay(src, health, settings)
         health.next_poll_in = round(delay, 1)
         if health.consecutive_failures:
             logger.warning(
@@ -530,8 +539,9 @@ async def rss_ingester(analyze_fn: Callable, sources: Optional[List[Source]] = N
     logger.info(f"RSS ingester started - {len(srcs)} sources")
     connector = aiohttp.TCPConnector(ssl=_ssl_context(), limit=40)
     async with aiohttp.ClientSession(connector=connector) as session:
-        tasks = [asyncio.create_task(_source_loop(session, s, analyze_fn), name=f"src:{s.id}")
-                 for s in srcs]
+        settings = polling.PollSettings.from_env()
+        tasks = [asyncio.create_task(_source_loop(session, s, analyze_fn, w, settings), name=f"src:{s.id}:{w}")
+                 for s in srcs for w in range(polling.pollers_for(s, settings))]
         try:
             await asyncio.gather(*tasks)
         finally:

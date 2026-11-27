@@ -74,6 +74,7 @@ flowchart LR
 |---|---|
 | `sources.py` | Registry of feeds: id, URL, poll interval, reliability (0-1), category hint. Individual sources can be disabled with `SQUAWK_DISABLED_SOURCES`. |
 | `ingestion.py` | Polls each source on its own loop with conditional GET, exponential backoff and per-source health (`/api/sources`). Emits `Headline` objects. |
+| `polling.py` | Adaptive poll scheduling: fast tier, staggered pollers, jitter, backoff, `Retry-After`, 429 throttle level. Pure functions with an injectable RNG. |
 | `dedup.py` | Cross-source fuzzy matching. A headline reported by several outlets is emitted once and gains `confirmations`, `confirmation_sources` and a noisy-OR `combined_reliability`. |
 | `filters.py` | Keyword/regex categories (Fed, macro, geo, crypto, ...), a noise gate for listicles and opinion, a negation-aware sentiment score and a 0-100 impact score. |
 | `llm_providers.py` | `OllamaProvider` and `OpenAICompatibleProvider`: health probe + "prompt in, text out". Selected by `LLM_PROVIDER`. |
@@ -88,6 +89,22 @@ flowchart LR
 | `price_feed.py` | Live prices (Binance public API for crypto, Yahoo for the rest) for the paper executor. |
 | `backtest/` | Offline replay engine, metrics, report writers, exporter. See [BACKTESTING.md](BACKTESTING.md). |
 | `squawkbox/` | CLI: `run`, `doctor`, `backtest`, `export`, `healthcheck`, `version`. |
+
+## Polling lanes
+
+Each source has a `tier`. `normal` sources poll every `poll_interval`. `fast` sources (official feeds, FinancialJuice,
+investingLive) poll every `fast_interval`, floored at `SQUAWK_FAST_MIN_INTERVAL_SEC`. With `stagger=N` the source runs N
+pollers offset by `interval/N`; they share the same ETag/Last-Modified validators, so most polls are cheap 304s and the
+expected wait for a new item drops from `interval/2` to about `interval/(2N)` (the request rate to the host is
+`N/interval`). Per poll the delay is `max(interval * 2^throttle, poll_interval if throttled)`, doubled per consecutive failure
+(capped at 900 s), jittered by +/-10%, and never shorter than the server's `Retry-After`. An HTTP 429 raises the source's
+`throttle_level` (up to 4); ten successful polls lower it again.
+
+These intervals are conservative starting points and have **not** been checked against each publisher's terms.
+Measurements made while building this: FinancialJuice answered a plain request with HTTP 429 and a Cloudflare "access
+denied" page (`Retry-After: 24`), and investingLive sends `Cache-Control: public, s-maxage=300`, so its CDN can serve a
+copy up to five minutes old no matter how fast we poll. Use `GET /api/latency` to see what each source actually delivers
+and `SQUAWK_FAST_TIER=0` or `SQUAWK_DISABLED_SOURCES` to back off.
 
 ## Latency instrumentation
 
