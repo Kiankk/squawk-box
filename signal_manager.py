@@ -18,7 +18,7 @@ import time
 import uuid
 import logging
 from datetime import datetime, timezone
-from typing import Optional, Dict
+from typing import Callable, Optional, Dict
 from dataclasses import dataclass, asdict, field
 from collections import deque
 
@@ -29,9 +29,10 @@ import trading_config as cfg
 logger = logging.getLogger("squawkbox.signals")
 
 
-def utc_today() -> str:
-    """Current UTC date (YYYY-MM-DD); the trading day used by the daily circuit breaker."""
-    return datetime.now(timezone.utc).date().isoformat()
+def utc_today(epoch: Optional[float] = None) -> str:
+    """UTC date (YYYY-MM-DD) of `epoch` (default: now); the trading day of the daily circuit breaker."""
+    when = datetime.now(timezone.utc) if epoch is None else datetime.fromtimestamp(epoch, timezone.utc)
+    return when.date().isoformat()
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -70,15 +71,25 @@ class SignalManager:
     into executable TradeSignals.
     """
 
-    def __init__(self):
+    def __init__(self, clock: Optional[Callable[[], float]] = None, persist: bool = True,
+                 starting_equity: Optional[float] = None):
+        """
+        clock    - epoch-seconds source; the backtest injects simulated time so every
+                   cooldown, throttle and daily-reset rule works on historical timestamps.
+        persist  - False skips the database and alert webhooks (backtests, simulations).
+        """
+        self._clock: Callable[[], float] = clock or time.time
+        self._persist = persist
         self._recent_signals: deque = deque(maxlen=100)  # Recent LLM signals for conflict detection
         self._cooldowns: Dict[str, float] = {}   # instrument → last_trade_timestamp
         self._signal_cooldowns: Dict[str, float] = {}  # instrument → last_signal_timestamp
         self._loss_cooldown_until: float = 0      # Global cooldown after loss
         self._daily_pnl: float = 0.0
         self._daily_trade_count: int = 0
-        self._current_date: str = utc_today()
-        self._day_start_equity: float = cfg.PAPER_STARTING_EQUITY
+        self._current_date: str = utc_today(self._clock())
+        self._day_start_equity: float = (
+            cfg.PAPER_STARTING_EQUITY if starting_equity is None else starting_equity
+        )
         self._last_equity: Optional[float] = None
         self._open_position_count: int = 0
         self._open_instruments: set = set()       # Instruments currently in a position
@@ -134,7 +145,7 @@ class SignalManager:
 
     def _reset_daily(self):
         """Reset daily counters at the UTC day rollover."""
-        today = utc_today()
+        today = utc_today(self._clock())
         if today != self._current_date:
             logger.info(f"New trading day: {today} — resetting daily counters")
             self._daily_pnl = 0.0
@@ -148,7 +159,7 @@ class SignalManager:
         Restore today's P&L and trade count from the database so the daily circuit
         breaker survives restarts. Rows from earlier UTC days are ignored.
         """
-        self._current_date = utc_today()
+        self._current_date = utc_today(self._clock())
         if equity is not None:
             self._last_equity = equity
         try:
@@ -170,10 +181,16 @@ class SignalManager:
             self._day_start_equity = equity
             await self.flush()
 
+    def note_equity(self, equity: float):
+        """Record the latest account equity (the next UTC day's starting equity for the percent limit)."""
+        self._last_equity = equity
+
     async def flush(self, equity: Optional[float] = None):
         """Persist today's counters. Never raises: persistence must not break trading."""
         if equity is not None:
             self._last_equity = equity
+        if not self._persist:
+            return
         try:
             self._reset_daily()
             db = await get_db()
@@ -202,34 +219,36 @@ class SignalManager:
         # Store for conflict detection
         self._recent_signals.append({
             "signal": llm_signal,
-            "timestamp": time.time()
+            "timestamp": self._clock()
         })
 
         # Store in database regardless of trading decision
-        db = await get_db()
-        await db.insert_signal({
-            "id": f"sig_{uuid.uuid4().hex[:10]}",
-            "timestamp": llm_signal.timestamp,
-            "headline_id": llm_signal.headline_id,
-            "headline_text": llm_signal.headline_text,
-            "source": llm_signal.source,
-            "category": llm_signal.category,
-            "direction": llm_signal.direction,
-            "instrument": llm_signal.instrument,
-            "confidence": llm_signal.confidence,
-            "urgency": llm_signal.urgency,
-            "magnitude": llm_signal.magnitude,
-            "reasoning": llm_signal.reasoning,
-            "was_traded": 0,
-            "signal_source": llm_signal.signal_source,
-        })
+        if self._persist:
+            db = await get_db()
+            await db.insert_signal({
+                "id": f"sig_{uuid.uuid4().hex[:10]}",
+                "timestamp": llm_signal.timestamp,
+                "headline_id": llm_signal.headline_id,
+                "headline_text": llm_signal.headline_text,
+                "source": llm_signal.source,
+                "category": llm_signal.category,
+                "direction": llm_signal.direction,
+                "instrument": llm_signal.instrument,
+                "confidence": llm_signal.confidence,
+                "urgency": llm_signal.urgency,
+                "magnitude": llm_signal.magnitude,
+                "reasoning": llm_signal.reasoning,
+                "was_traded": 0,
+                "signal_source": llm_signal.signal_source,
+            })
 
         # Alert webhooks (queue only; can never block or fail the trading path)
-        try:
-            from notifier import get_notifier
-            get_notifier().notify_signal(llm_signal)
-        except Exception as e:
-            logger.debug(f"alert enqueue failed: {e}")
+        if self._persist:
+            try:
+                from notifier import get_notifier
+                get_notifier().notify_signal(llm_signal)
+            except Exception as e:
+                logger.debug(f"alert enqueue failed: {e}")
 
         # ─── Gate 1: Master kill switch ──────────────────────
         if not self._trading_enabled:
@@ -270,7 +289,7 @@ class SignalManager:
             return None
 
         # ─── Gate 8: Instrument cooldown (since last TRADE) ──
-        now = time.time()
+        now = self._clock()
         last_trade = self._cooldowns.get(llm_signal.instrument, 0)
         if now - last_trade < cfg.COOLDOWN_PER_INSTRUMENT_SEC:
             remaining = int(cfg.COOLDOWN_PER_INSTRUMENT_SEC - (now - last_trade))
@@ -335,7 +354,7 @@ class SignalManager:
         )
 
         self._stats["signals_passed"] += 1
-        self._signal_cooldowns[llm_signal.instrument] = time.time()  # Throttle future signals
+        self._signal_cooldowns[llm_signal.instrument] = self._clock()  # Throttle future signals
         logger.info(
             f"✓ SIGNAL APPROVED: {trade_signal.direction} {trade_signal.instrument} "
             f"${trade_signal.position_size_usd} | conf={trade_signal.confidence:.2f} "
@@ -351,7 +370,7 @@ class SignalManager:
         Check if there are recent signals on the same instrument
         with the opposite direction within the conflict window.
         """
-        now = time.time()
+        now = self._clock()
         for entry in self._recent_signals:
             sig = entry['signal']
             ts = entry['timestamp']
@@ -386,7 +405,7 @@ class SignalManager:
         self._open_position_count += 1
         self._open_instruments.add(instrument)
         self._daily_trade_count += 1
-        self._cooldowns[instrument] = time.time()
+        self._cooldowns[instrument] = self._clock()
 
     def on_trade_closed(self, instrument: str, pnl: float):
         """Called when executor closes a trade."""
@@ -395,7 +414,7 @@ class SignalManager:
         self._daily_pnl += pnl
 
         if pnl < 0:
-            self._loss_cooldown_until = time.time() + cfg.COOLDOWN_AFTER_LOSS_SEC
+            self._loss_cooldown_until = self._clock() + cfg.COOLDOWN_AFTER_LOSS_SEC
             logger.info(
                 f"📉 Loss on {instrument}: ${pnl:.2f} — "
                 f"cooldown {cfg.COOLDOWN_AFTER_LOSS_SEC}s"

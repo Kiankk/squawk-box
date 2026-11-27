@@ -79,6 +79,47 @@ class Position:
 
 
 # ═══════════════════════════════════════════════════════════════
+#  Shared pure helpers (used by PaperExecutor AND the backtest engine)
+# ═══════════════════════════════════════════════════════════════
+
+def compute_sl_tp(direction: str, price: float, stop_loss_pct: float, take_profit_pct: float):
+    """Absolute stop-loss / take-profit prices for an entry at `price`."""
+    if direction == 'LONG':
+        stop_loss = price * (1 - stop_loss_pct / 100)
+        take_profit = price * (1 + take_profit_pct / 100)
+    else:
+        stop_loss = price * (1 + stop_loss_pct / 100)
+        take_profit = price * (1 - take_profit_pct / 100)
+    return round(stop_loss, 4), round(take_profit, 4)
+
+
+def ratchet_trailing_stop(position: "Position") -> bool:
+    """
+    Move the stop up (LONG) / down (SHORT) behind the high watermark once the trade is
+    TRAILING_STOP_ACTIVATION_PCT in profit. The stop never loosens. Returns True if it moved.
+    """
+    if not getattr(cfg, 'ENABLE_TRAILING_STOP', False):
+        return False
+    activation_pct = cfg.TRAILING_STOP_ACTIVATION_PCT / 100.0
+    trail_dist = cfg.TRAILING_STOP_DISTANCE_PCT / 100.0
+    if position.direction == 'LONG':
+        if (position.high_watermark - position.entry_price) / position.entry_price >= activation_pct:
+            new_sl = position.high_watermark * (1 - trail_dist)
+            if new_sl > position.stop_loss:
+                position.stop_loss = round(new_sl, 4)
+                position.trailing_active = True
+                return True
+    else:
+        if (position.entry_price - position.high_watermark) / position.entry_price >= activation_pct:
+            new_sl = position.high_watermark * (1 + trail_dist)
+            if new_sl < position.stop_loss:
+                position.stop_loss = round(new_sl, 4)
+                position.trailing_active = True
+                return True
+    return False
+
+
+# ═══════════════════════════════════════════════════════════════
 #  Abstract Base Executor
 # ═══════════════════════════════════════════════════════════════
 
@@ -186,12 +227,9 @@ class PaperExecutor(BaseExecutor):
             quantity = signal.position_size_usd / current_price
 
             # Calculate SL/TP prices
-            if signal.direction == 'LONG':
-                stop_loss = current_price * (1 - signal.stop_loss_pct / 100)
-                take_profit = current_price * (1 + signal.take_profit_pct / 100)
-            else:
-                stop_loss = current_price * (1 + signal.stop_loss_pct / 100)
-                take_profit = current_price * (1 - signal.take_profit_pct / 100)
+            stop_loss, take_profit = compute_sl_tp(
+                signal.direction, current_price, signal.stop_loss_pct, signal.take_profit_pct
+            )
 
             position = Position(
                 id=f"pos_{uuid.uuid4().hex[:10]}",
@@ -202,8 +240,8 @@ class PaperExecutor(BaseExecutor):
                 entry_price=current_price,
                 quantity=quantity,
                 position_usd=signal.position_size_usd,
-                stop_loss=round(stop_loss, 4),
-                take_profit=round(take_profit, 4),
+                stop_loss=stop_loss,
+                take_profit=take_profit,
                 current_price=current_price,
                 headline_text=signal.headline_text,
             )
@@ -324,22 +362,7 @@ class PaperExecutor(BaseExecutor):
                 position.update_pnl(current_price)
 
                 # Update Trailing Stop
-                if getattr(cfg, 'ENABLE_TRAILING_STOP', False):
-                    activation_pct = cfg.TRAILING_STOP_ACTIVATION_PCT / 100.0
-                    trail_dist = cfg.TRAILING_STOP_DISTANCE_PCT / 100.0
-
-                    if position.direction == 'LONG':
-                        if (position.high_watermark - position.entry_price) / position.entry_price >= activation_pct:
-                            new_sl = position.high_watermark * (1 - trail_dist)
-                            if new_sl > position.stop_loss:
-                                position.stop_loss = round(new_sl, 4)
-                                position.trailing_active = True
-                    else: # SHORT
-                        if (position.entry_price - position.high_watermark) / position.entry_price >= activation_pct:
-                            new_sl = position.high_watermark * (1 + trail_dist)
-                            if new_sl < position.stop_loss:
-                                position.stop_loss = round(new_sl, 4)
-                                position.trailing_active = True
+                ratchet_trailing_stop(position)
 
                 # Check stop loss
                 if position.should_stop_loss(current_price):
