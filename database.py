@@ -90,6 +90,14 @@ class TradingDatabase:
                 signals_traded INTEGER DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS risk_state (
+                day TEXT PRIMARY KEY,            -- UTC date (YYYY-MM-DD)
+                daily_pnl REAL NOT NULL DEFAULT 0.0,
+                trade_count INTEGER NOT NULL DEFAULT 0,
+                start_equity REAL,
+                updated_at TEXT DEFAULT (datetime('now'))
+            );
+
             CREATE TABLE IF NOT EXISTS equity_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 timestamp TEXT DEFAULT (datetime('now')),
@@ -233,6 +241,33 @@ class TradingDatabase:
             max((t['pnl'] for t in wins), default=0.0),
             min((t['pnl'] for t in losses), default=0.0),
         ))
+        await self._db.commit()
+
+    # ─── Risk state (daily circuit breaker) ───────────────────
+
+    async def get_risk_state(self, day: str) -> Optional[dict]:
+        """Return the persisted daily risk counters for a UTC day, or None."""
+        cursor = await self._db.execute(
+            "SELECT day, daily_pnl, trade_count, start_equity FROM risk_state WHERE day = ?", (day,)
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
+    async def save_risk_state(self, day: str, daily_pnl: float, trade_count: int,
+                              start_equity: Optional[float] = None):
+        """Upsert the absolute daily risk counters for a UTC day."""
+        await self._db.execute(
+            """
+            INSERT INTO risk_state (day, daily_pnl, trade_count, start_equity)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(day) DO UPDATE SET
+                daily_pnl = excluded.daily_pnl,
+                trade_count = excluded.trade_count,
+                start_equity = COALESCE(risk_state.start_equity, excluded.start_equity),
+                updated_at = datetime('now')
+            """,
+            (day, daily_pnl, trade_count, start_equity),
+        )
         await self._db.commit()
 
     # ─── Equity Snapshots ─────────────────────────────────────

@@ -17,7 +17,7 @@ import asyncio
 import time
 import uuid
 import logging
-from datetime import datetime, date
+from datetime import datetime, timezone
 from typing import Optional, Dict
 from dataclasses import dataclass, asdict, field
 from collections import deque
@@ -27,6 +27,11 @@ from database import get_db
 import trading_config as cfg
 
 logger = logging.getLogger("squawkbox.signals")
+
+
+def utc_today() -> str:
+    """Current UTC date (YYYY-MM-DD); the trading day used by the daily circuit breaker."""
+    return datetime.now(timezone.utc).date().isoformat()
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -72,7 +77,9 @@ class SignalManager:
         self._loss_cooldown_until: float = 0      # Global cooldown after loss
         self._daily_pnl: float = 0.0
         self._daily_trade_count: int = 0
-        self._current_date: str = date.today().isoformat()
+        self._current_date: str = utc_today()
+        self._day_start_equity: float = cfg.PAPER_STARTING_EQUITY
+        self._last_equity: Optional[float] = None
         self._open_position_count: int = 0
         self._open_instruments: set = set()       # Instruments currently in a position
         self._trading_enabled: bool = cfg.TRADING_ENABLED
@@ -102,6 +109,8 @@ class SignalManager:
             **self._stats,
             "daily_pnl": self._daily_pnl,
             "daily_trade_count": self._daily_trade_count,
+            "daily_loss_limit_usd": self.daily_loss_limit_usd,
+            "trading_day": self._current_date,
             "open_positions": self._open_position_count,
             "trading_enabled": self._trading_enabled,
         }
@@ -110,14 +119,69 @@ class SignalManager:
     def signal_queue(self) -> asyncio.Queue:
         return self._signal_queue
 
+    @property
+    def daily_loss_limit_usd(self) -> float:
+        """
+        Effective daily loss limit in dollars: the tighter of MAX_DAILY_LOSS_USD and
+        MAX_DAILY_LOSS_PCT of the day's starting equity (a 0/negative value disables that leg).
+        """
+        limits = []
+        if cfg.MAX_DAILY_LOSS_USD > 0:
+            limits.append(cfg.MAX_DAILY_LOSS_USD)
+        if cfg.MAX_DAILY_LOSS_PCT > 0 and self._day_start_equity > 0:
+            limits.append(self._day_start_equity * cfg.MAX_DAILY_LOSS_PCT / 100.0)
+        return min(limits) if limits else float("inf")
+
     def _reset_daily(self):
-        """Reset daily counters at midnight."""
-        today = date.today().isoformat()
+        """Reset daily counters at the UTC day rollover."""
+        today = utc_today()
         if today != self._current_date:
             logger.info(f"New trading day: {today} — resetting daily counters")
             self._daily_pnl = 0.0
             self._daily_trade_count = 0
             self._current_date = today
+            if self._last_equity is not None:
+                self._day_start_equity = self._last_equity
+
+    async def load_state(self, equity: Optional[float] = None):
+        """
+        Restore today's P&L and trade count from the database so the daily circuit
+        breaker survives restarts. Rows from earlier UTC days are ignored.
+        """
+        self._current_date = utc_today()
+        if equity is not None:
+            self._last_equity = equity
+        try:
+            db = await get_db()
+            row = await db.get_risk_state(self._current_date)
+        except Exception as e:
+            logger.error(f"Could not load risk state (daily limits start from zero): {e}")
+            return
+        if row:
+            self._daily_pnl = float(row["daily_pnl"] or 0.0)
+            self._daily_trade_count = int(row["trade_count"] or 0)
+            if row.get("start_equity"):
+                self._day_start_equity = float(row["start_equity"])
+            logger.info(
+                f"Restored risk state for {self._current_date}: "
+                f"pnl=${self._daily_pnl:,.2f} trades={self._daily_trade_count}"
+            )
+        elif equity is not None:
+            self._day_start_equity = equity
+            await self.flush()
+
+    async def flush(self, equity: Optional[float] = None):
+        """Persist today's counters. Never raises: persistence must not break trading."""
+        if equity is not None:
+            self._last_equity = equity
+        try:
+            self._reset_daily()
+            db = await get_db()
+            await db.save_risk_state(
+                self._current_date, self._daily_pnl, self._daily_trade_count, self._day_start_equity
+            )
+        except Exception as e:
+            logger.error(f"Could not persist risk state: {e}")
 
     def _reject(self, reason: str, headline: str = "") -> None:
         """Log a rejection with reason tracking."""
@@ -178,7 +242,7 @@ class SignalManager:
             return None
 
         # ─── Gate 4: Daily loss limit ────────────────────────
-        if self._daily_pnl <= -cfg.MAX_DAILY_LOSS_USD:
+        if self._daily_pnl <= -self.daily_loss_limit_usd:
             self._reject("DAILY_LOSS_LIMIT_HIT", llm_signal.headline_text)
             return None
 

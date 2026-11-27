@@ -589,6 +589,7 @@ async def _startup():
     _signal_manager = get_signal_manager()
     _executor = create_executor()
     _executor.on_trade_event(_trade_event_callback)
+    await _signal_manager.load_state(_executor.equity)   # restore daily P&L / trade count
 
     mode = "📝 PAPER" if cfg.PAPER_MODE else "🔴 LIVE"
     logger.info(f"✓ Trading Engine: {mode} mode | Max positions: {cfg.MAX_OPEN_POSITIONS}")

@@ -23,6 +23,12 @@ class FakeDB:
     async def close_trade(self, *a):
         self.closed.append(a)
 
+    async def get_risk_state(self, day):
+        return None
+
+    async def save_risk_state(self, *a, **k):
+        pass
+
 
 class FakeFeed:
     def __init__(self, prices):

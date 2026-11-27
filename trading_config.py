@@ -45,8 +45,10 @@ MIN_PRIORITY_FOR_TRADING = 2
 # ═══════════════════════════════════════════════════════════════
 
 MAX_OPEN_POSITIONS = 3         # Max simultaneous open trades
-MAX_DAILY_LOSS_USD = 500.0     # Daily loss circuit breaker ($)
-MAX_DAILY_LOSS_PCT = 5.0       # Daily loss circuit breaker (% of starting equity)
+MAX_DAILY_LOSS_USD = float(os.getenv("MAX_DAILY_LOSS_USD", "500"))  # Daily loss circuit breaker ($)
+# Daily loss circuit breaker as % of the day's starting equity. The effective limit is the
+# TIGHTER of the USD and percent limits. Set to 0 to disable the percent limit.
+MAX_DAILY_LOSS_PCT = float(os.getenv("MAX_DAILY_LOSS_PCT", "5"))
 MAX_DAILY_TRADES = 15          # Max trades per day (more room for scalps)
 
 # Position sizing (fraction of max position)

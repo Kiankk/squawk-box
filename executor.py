@@ -87,7 +87,8 @@ class BaseExecutor(ABC):
 
     def __init__(self):
         self.positions: Dict[str, Position] = {}
-        self.equity: float = cfg.PAPER_STARTING_EQUITY
+        self.starting_equity: float = cfg.PAPER_STARTING_EQUITY
+        self.equity: float = self.starting_equity
         self.realized_pnl: float = 0.0
         self._trade_callbacks = []
 
@@ -131,6 +132,7 @@ class BaseExecutor(ABC):
         return {
             "mode": "PAPER" if cfg.PAPER_MODE else "LIVE",
             "equity": round(self.equity, 2),
+            "starting_equity": round(self.starting_equity, 2),
             "realized_pnl": round(self.realized_pnl, 2),
             "unrealized_pnl": round(total_unrealized, 2),
             "total_pnl": round(self.realized_pnl + total_unrealized, 2),
@@ -205,6 +207,7 @@ class PaperExecutor(BaseExecutor):
 
             # Notify signal manager
             get_signal_manager().on_trade_opened(signal.instrument)
+            await get_signal_manager().flush(self.equity)
 
             # Store in database
             db = await get_db()
@@ -262,6 +265,7 @@ class PaperExecutor(BaseExecutor):
 
         # Notify signal manager
         get_signal_manager().on_trade_closed(position.instrument, pnl)
+        await get_signal_manager().flush(self.equity)
 
         # Update database
         db = await get_db()
@@ -365,6 +369,7 @@ class PaperExecutor(BaseExecutor):
             await self._notify("position_update", {
                 "positions": self.get_open_positions(),
                 "equity": round(self.equity, 2),
+                "starting_equity": round(self.starting_equity, 2),
                 "unrealized_pnl": round(
                     sum(p.unrealized_pnl for p in self.positions.values()), 2
                 ),
