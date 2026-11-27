@@ -136,6 +136,7 @@ class BurstWindow:
     start: float                       # epoch seconds: scheduled time minus the lead
     end: float                         # epoch seconds: scheduled time plus the timeout
     targets: Tuple[BurstTarget, ...]
+    scheduled: float = 0.0             # epoch seconds of the release itself; earlier items cannot be it
     released_at: Optional[float] = None
     released_by: Optional[str] = None  # source id whose item ended the burst
     activated: bool = False
@@ -203,7 +204,7 @@ class BurstPlan:
         low = (title or "").lower()
         released = []
         for w in self.windows.values():
-            if not w.is_active(now):
+            if not w.is_active(now) or now < w.scheduled - 2.0:
                 continue
             for t in w.targets:
                 if t.source_id == source_id and (not t.terms or any(term in low for term in t.terms)):

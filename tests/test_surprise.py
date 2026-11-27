@@ -648,3 +648,64 @@ def test_ingestion_headline_roundtrip_json():
     h.releases.append(one(h.title).to_dict())
     json.dumps(h.to_dict())
     assert ingestion.Headline.__dataclass_fields__["releases"]
+
+
+# --- regressions from the independent review ----------------------------------------------------------
+
+def test_unknown_sub_metrics_do_not_inherit_the_previous_indicator():
+    rels = sp.analyze("US CPI m/m 0.4% vs 0.3% exp, core m/m 0.2% vs 0.3% exp")
+    assert [r.indicator for r in rels] == ["CPI", "CORE_CPI"]
+    assert [r.indicator for r in sp.analyze("US core CPI 0.2% vs 0.3% exp; headline 0.4% vs 0.3% exp")] == ["CORE_CPI", "CPI"]
+    assert [r.indicator for r in sp.analyze("US PCE y/y 2.5% vs 2.4% exp; personal spending 0.6% vs 0.4% exp")] == ["PCE"]
+    none("US ISM manufacturing prices paid 62.5 vs 57.0 exp")
+
+
+def test_actual_is_the_figure_next_to_vs_not_any_earlier_number():
+    r = one("US CPI m/m 0.4%, y/y 3.4% vs 3.2% exp")
+    assert (r.actual, r.period) == (3.4, "y/y")
+    assert one("US CPI 12-month 3.4% vs 3.2% exp").actual == 3.4
+
+
+def test_forecaster_previews_and_initial_revisions_are_not_releases():
+    none("Goldman expects US core CPI 0.4% vs 0.3% consensus")
+    none("US NFP next week: Citi forecasts 254K vs 150K consensus")
+    none("US August payrolls 159K vs 142K initially reported", FakeCal("150K"))
+    none("US CPI y/y 3.4% vs 3.1%", FakeCal("3.0%"))               # unmarked second figure: never swap in the calendar
+
+
+def test_fed_target_range_vs_single_level_compares_the_upper_bound():
+    r = one("Fed holds rates at 4.25-4.50% vs 4.50% exp")
+    assert r.surprise == 0 and r.magnitude == "NONE"
+
+
+def test_same_figure_with_and_without_a_period_is_one_release():
+    d = sp.ReleaseDeduper(clock=lambda: 0.0)
+    assert d.is_new(one("US CPI 0.4% m/m vs 0.3% exp")) and not d.is_new(one("US CPI 0.4% vs 0.3% exp"))
+
+
+def test_calendar_ties_between_sibling_series_are_ambiguous():
+    t = datetime(2026, 12, 11, 13, 30, tzinfo=timezone.utc).timestamp()
+    rows = [{"title": t_, "country": "USD", "date": "2026-12-11T08:30:00-05:00", "impact": "High",
+             "forecast": f, "previous": "1"} for t_, f in
+            (("Advance GDP q/q", "2.0%"), ("Advance GDP Price Index q/q", "2.5%"),
+             ("ISM Manufacturing PMI", "49.5"), ("ISM Manufacturing Prices", "57.0"))]
+    svc = make_calendar(rows, t + 5)
+    assert svc.find_event("GDP", "USD", "q/q").forecast == "2.0%"
+    assert svc.find_event("ISM_MFG", "USD", None).forecast == "49.5"
+    ecb = [{"title": "Main Refinancing Rate", "country": "EUR", "date": "2026-12-11T08:30:00-05:00", "impact": "High",
+            "forecast": "2.15%", "previous": "2.15%"},
+           {"title": "Deposit Facility Rate", "country": "EUR", "date": "2026-12-11T08:30:00-05:00", "impact": "High",
+            "forecast": "2.00%", "previous": "2.00%"}]
+    assert make_calendar(ecb, t + 5).find_event("RATE", "EUR", None) is None
+
+
+def test_burst_is_not_ended_by_items_published_before_the_release_time():
+    from polling import BurstPlan, BurstTarget, BurstWindow
+    T0 = 1_800_000_000.0
+    clock = [T0 - 30]
+    plan = BurstPlan(lambda: clock[0])
+    plan.set_windows([BurstWindow("e", "USD CPI m/m", T0 - 60, T0 + 120, (BurstTarget("finjuice", ("cpi",)),),
+                                  scheduled=T0)])
+    assert plan.mark_item("finjuice", "CPI preview: what to expect") == []
+    clock[0] = T0 + 1
+    assert plan.mark_item("finjuice", "US CPI y/y 3.4% vs 3.1% exp")

@@ -148,12 +148,12 @@ NEWS_SOURCES = ("finjuice", "investinglive")   # fast squawk feeds that carry th
 _Rule = Tuple[Optional[str], "re.Pattern", Tuple[str, ...], Tuple[Tuple[str, Optional[Tuple[str, ...]]], ...]]
 
 BURST_RULES: List[_Rule] = [
-    ("USD", re.compile(r"\b(core )?cpi\b|consumer price", re.I), ("cpi", "consumer price", "inflation"),
+    ("USD", re.compile(r"\b(core )?cpi\b|consumer price", re.I), ("cpi", "consumer price"),
      (("bls_cpi", None), ("bls_latest", ("consumer price", "cpi")))),
     ("USD", re.compile(r"\b(core )?ppi\b|producer price", re.I), ("ppi", "producer price"),
      (("bls_latest", ("producer price", "ppi")),)),
     ("USD", re.compile(r"non-?farm|employment change|unemployment rate|average hourly earnings|payroll", re.I),
-     ("nonfarm", "non-farm", "nfp", "payroll", "unemployment rate", "employment situation", "jobs"),
+     ("nonfarm", "non-farm", "nfp", "payroll", "unemployment rate", "employment situation"),
      (("bls_empsit", None), ("bls_latest", ("employment situation", "payroll", "unemployment")))),
     ("USD", re.compile(r"unemployment claims|jobless claims", re.I), ("jobless claims", "unemployment claims", "initial claims"), ()),
     ("USD", re.compile(r"retail sales", re.I), ("retail sales",), (("census_indicators", ("retail",)),)),
@@ -163,11 +163,11 @@ BURST_RULES: List[_Rule] = [
     ("USD", re.compile(r"crude oil inventories|crude oil stocks|eia", re.I), ("crude", "eia", "oil inventories"),
      (("eia_press", ("crude", "petroleum", "inventor", "stocks")), ("eia_today", ("crude", "petroleum", "inventor", "stocks")))),
     ("USD", re.compile(r"fomc|federal funds rate|fed chair|monetary policy", re.I),
-     ("fomc", "fed ", "federal reserve", "powell", "rate decision", "interest rate"),
+     ("fomc", "federal reserve", "powell", "rate decision"),
      (("fed_monetary", None), ("fed_press", ("fomc", "federal open market", "monetary policy", "federal reserve issues")))),
-    ("USD", re.compile(r"\bspeaks\b|testif", re.I), ("fed ", "powell", "speaks"), (("fed_speeches", None),)),
+    ("USD", re.compile(r"\bspeaks\b|testif", re.I), ("powell", "speaks"), (("fed_speeches", None),)),
     ("EUR", re.compile(r"main refinancing|deposit facility|monetary policy|ecb press|ecb president|lagarde", re.I),
-     ("ecb", "lagarde", "rate decision", "interest rate"),
+     ("ecb", "lagarde", "rate decision"),
      (("ecb_press", ("monetary policy", "interest rate", "key ecb", "press conference", "decisions")),)),
     ("GBP", re.compile(r"official bank rate|mpc|monetary policy|boe", re.I), ("boe", "bank of england", "bank rate", "mpc"),
      (("boe_news", ("bank rate", "monetary policy", "mpc", "interest rate")),)),
@@ -209,7 +209,7 @@ def build_windows(events: List[CalendarEvent], enabled_ids: Optional[set] = None
         if not targets:
             continue
         t = ev.time.timestamp()
-        out.append(BurstWindow(event_id=ev.id, label=f"{ev.country} {ev.title}", start=t - lead,
+        out.append(BurstWindow(event_id=ev.id, label=f"{ev.country} {ev.title}", start=t - lead, scheduled=t,
                                end=t + timeout, targets=tuple(targets)))
     return out
 
@@ -394,7 +394,7 @@ class CalendarService:
         """
         import surprise
         now = self._clock() if now is None else now
-        best, best_gap = None, None
+        best, best_gap, tied = None, None, False
         for e in self.events:
             if e.country != country:
                 continue
@@ -407,9 +407,11 @@ class CalendarService:
             ev_period = cls[1]
             if (period and ev_period and period != ev_period) or (period is None and ev_period is not None):
                 continue
-            if best is None or abs(gap) < best_gap:
-                best, best_gap = e, abs(gap)
-        return best
+            if best is None or abs(gap) < best_gap - 1:
+                best, best_gap, tied = e, abs(gap), False
+            elif abs(abs(gap) - best_gap) <= 1 and e.title != best.title:
+                tied = True                                    # two different series released together: ambiguous
+        return None if tied else best
 
     def update_plan(self) -> int:
         """Rebuild the burst schedule from the cached events. Returns the number of windows."""

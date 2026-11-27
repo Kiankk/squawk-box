@@ -144,7 +144,10 @@ its 2y/10y yields; EIA crude -> oil only. Rate-expectation legs (USD, yields) ar
 
 The engine refuses rather than guesses: unknown polarity (e.g. trade balance), no forecast, a forecast that is only a
 "prior", mismatched units (`K` on a percentage), implausible values, two countries in one headline, ADP, an unsigned
-`25bp` that does not say cut or hike, and a figure that is itself a revision. Forecast ranges use their midpoint
+`25bp` that does not say cut or hike, a figure that is itself a revision (or marked initially/originally reported), a figure introduced by a forecaster or preview
+(expects, forecasts, next week, recap), and sub-series that share an indicator's name (prices paid, gasoline stocks, personal spending). A second
+figure after `vs` with no consensus marker is never replaced by the calendar forecast, and calendar events released together under
+different titles (GDP vs GDP price index, refinancing vs deposit rate) are treated as ambiguous. Forecast ranges use their midpoint
 (shown as `[consensus range a-b]`); a range as the actual is accepted only for policy-rate target ranges. A headline carrying two
 metrics yields two releases. The same figure arriving from another source within 30 minutes is attached but flagged
 `duplicate` and neither re-alerted nor re-stored. Parsing handles the shapes used by squawk feeds and the BLS headlines;

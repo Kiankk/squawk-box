@@ -183,7 +183,8 @@ def detect_period(text: str) -> Optional[str]:
 def classify_title(title: str) -> Optional[Tuple[Indicator, Optional[str]]]:
     """(indicator, period) for a calendar-style title such as 'Core CPI m/m' or 'Unemployment Claims'."""
     ind = detect_indicator(title)
-    if ind is None or re.search(r"\badp\b", title, re.I):
+    if ind is None or re.search(r"\badp\b|deflator|median|trimmed|common|supercore", title, re.I) \
+            or (ind.template != "inflation" and re.search(r"price index|prices", title, re.I)):
         return None
     return ind, detect_period(title)
 
@@ -210,7 +211,7 @@ def _num(n: str) -> str:
 
 _RANGE_SEP = r"\s*(?:-|–|—|to)\s*"
 _MARKER_EXP = r"(?:exp\w*|est\w*|consensus|forecast\w*|f'?cast|eyed|seen|polled|poll|median|survey\w*)"
-_MARKER_PREV = r"(?:prev\w*|prior|last|from|revised|rev)"
+_MARKER_PREV = r"(?:prev\w*|prior|last|from|revised|rev|initially|originally)"
 
 _NEG_SIGNS = {"-", "−", "–", "("}
 _UNIT_NORMAL = {"%": "%", "bps": "bps", "bp": "bps", "basis points": "bps", "k": "K", "thousand": "K", "m": "M",
@@ -398,7 +399,7 @@ class DataRelease:
 
     @property
     def key(self) -> tuple:
-        return (self.indicator, self.country, self.period, round(self.actual, 6))
+        return (self.indicator, self.country, round(self.actual, 6))
 
     def to_dict(self) -> dict:
         return {
@@ -510,7 +511,7 @@ def compute_release(ind: Indicator, country: str, period: Optional[str], actual:
 _VS = r"(?:vs\.?|versus|v\.?|compared (?:with|to)|against)"
 # "ACTUAL vs FORECAST [marker]" with the first figure possibly a range-free point
 _R1 = re.compile(
-    r"(?<![\w.])" + _num("act_") + r"(?:" + _RANGE_SEP + _num("actb_") + r")?(?P<mid>[^;|\n]{0,28}?)\b" + _VS + r"\s*"
+    r"(?<![\w.])" + _num("act_") + r"(?:" + _RANGE_SEP + _num("actb_") + r")?(?P<mid>[^;|\n\d]{0,28}?)\b" + _VS + r"\s*"
     + r"(?:" + _num("fa_") + _RANGE_SEP + _num("fb_") + r"|" + _num("fc_") + r")"
     + r"(?:\s*[,;(]?\s*(?P<marker>" + _MARKER_EXP + "|" + _MARKER_PREV + r")\b)?",
     re.I)  # marker = what the second figure is: a consensus (exp/est/...) or the previous value
@@ -525,6 +526,17 @@ _PREV_REV = re.compile(
     + r"(?:\s*from\s*" + _num("old_") + r")?|from\s*" + _num("old2_") + r"\s*to\s*" + _num("new2_") + r")", re.I)
 _FC_AFTER = re.compile(_num("n_") + r"\s*" + _MARKER_EXP + r"\b", re.I)
 _PREV_AFTER = re.compile(_num("n_") + r"\s*" + _MARKER_PREV + r"\b", re.I)
+_CORE_OF = {"CPI": "CORE_CPI", "PCE": "CORE_PCE", "PPI": "CORE_PPI", "RETAIL": "CORE_RETAIL"}
+_HEADLINE_OF = {v: k for k, v in _CORE_OF.items()}
+# a figure introduced by a forecaster / preview / recap is not a release
+_FORECASTER_WORDS = re.compile(
+    r"\b(?:expects?|expected to|sees|forecasts?|forecasting|preview|whisper|next week|tomorrow|recap|last month|"
+    r"ahead of|projects?|projected|predicts?)\b", re.I)
+# sub-series that share a name with an indicator but are not it
+_SUBSERIES = re.compile(r"prices? (?:paid|received|index)|price index|deflator|gasoline|distillates?|cushing|"
+                        r"private payrolls?|government payrolls?|manufacturing payrolls?|employment index|new orders|"
+                        r"personal spending|consumer spending", re.I)
+_DEFLATOR = re.compile(r"\bdeflator\b|personal spending|consumer spending", re.I)
 _REVISION_BEFORE = re.compile(r"\b(?:revis\w*|prior|previous|prev)\b[^;|\n]{0,20}$", re.I)
 
 
@@ -570,11 +582,25 @@ def parse_headline(text: str, calendar=None, now: Optional[float] = None) -> Lis
     carried: Optional[Indicator] = None
     for idx, st in enumerate(stmts):
         m = st["m"]
+        vs_figure = False
+        actual_hi = None
         next_start = stmts[idx + 1]["start"] if idx + 1 < len(stmts) else len(text)
         a_start = m.start("act_sign") if st["style"] == "vs" else m.start("n_sign")
         ctx = text[prev_end:a_start]
-        ind = detect_indicator(ctx) or detect_indicator(text[:a_start]) or carried
-        if ind is None:
+        ind = detect_indicator(ctx)
+        if ind is None and carried is not None:
+            # No indicator named between the statements. Carry the previous one only when the gap is just
+            # punctuation / a period marker, or a bare "core" / "headline" switching variant; any other word
+            # (spending, prices paid, gasoline...) names a different series we do not know.
+            words = re.sub(r"y/y|m/m|q/q|yoy|mom|qoq|[^a-z ]", " ", ctx.lower()).split()
+            if not words:
+                ind = carried
+            elif words == ["core"] and carried.key in _CORE_OF:
+                ind = _BY_KEY[_CORE_OF[carried.key]]
+            elif words == ["headline"] and carried.key in _HEADLINE_OF:
+                ind = _BY_KEY[_HEADLINE_OF[carried.key]]
+        if ind is None or _FORECASTER_WORDS.search(ctx) or (ind.template != "inflation" and _SUBSERIES.search(ctx)) \
+                or (ind.template == "inflation" and _DEFLATOR.search(ctx)):
             prev_end = st["end"]
             continue
         carried = ind
@@ -591,6 +617,7 @@ def parse_headline(text: str, calendar=None, now: Optional[float] = None) -> Lis
         if st["style"] == "vs":
             if m.group("actb_num") is not None:                     # a range as the ACTUAL: only a policy-rate target range
                 actual = _range_quantity(ind, m, "act_", "actb_") if ind.unit == "rate" else None
+                actual_hi = actual.high if actual is not None else None
             else:
                 actual = _quantity(ind, m, "act_")
             if actual is None:
@@ -604,6 +631,7 @@ def parse_headline(text: str, calendar=None, now: Optional[float] = None) -> Lis
                 fc_range = (fq.low, fq.high) if fq is not None else None
             else:
                 fc = _quantity(ind, m, "fc_")
+            vs_figure = True
             is_prev_marker = bool(re.match(_MARKER_PREV, marker)) if marker else False
             mid = m.group("mid") or ""
             period = detect_period(mid) or detect_period(text[prev_end:a_start]) or None
@@ -645,7 +673,9 @@ def parse_headline(text: str, calendar=None, now: Optional[float] = None) -> Lis
                 previous = _quantity(ind, pm, "n_")
 
         forecast_source = "headline"
-        if fc is None and calendar is not None:
+        # A second figure after "vs" that is not a consensus is a previous/revised value: never substitute the
+        # calendar forecast then (it would compare an old figure with this month's consensus).
+        if fc is None and calendar is not None and not vs_figure:
             ev = None
             try:
                 ev = calendar.find_event(ind.key, country, period, now)
@@ -665,6 +695,8 @@ def parse_headline(text: str, calendar=None, now: Optional[float] = None) -> Lis
         if actual.kind != fc.kind:
             prev_end = st["end"]
             continue
+        if actual_hi is not None and fc_range is None:
+            actual = Quantity(actual_hi, actual.kind)         # a target range vs a single level: compare the upper bound
         rel = compute_release(ind, country, period, actual.value, fc.value,
                               previous.value if previous is not None and previous.kind == actual.kind else None,
                               forecast_source, revised_from, fc_range, text,
