@@ -18,7 +18,10 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from dotenv import load_dotenv
 
-from ingestion import Headline, headline_queue, trading_queue, rss_ingester, sources_snapshot
+from ingestion import (
+    Headline, headline_queue, trading_queue, confirmation_queue,
+    rss_ingester, sources_snapshot,
+)
 from filters import analyze_headline
 from tts_engine import synthesize_headline
 from llm_engine import get_llm_engine
@@ -341,6 +344,34 @@ async def dispatcher():
             await asyncio.sleep(1)
 
 
+async def confirmation_dispatcher():
+    """
+    Receives headlines that gained a cross-source confirmation, refreshes the
+    stored copy and tells the dashboard (headline_update event).
+    """
+    while True:
+        try:
+            headline: Headline = await confirmation_queue.get()
+            h_dict = headline.to_dict()
+            for i, existing in enumerate(recent_headlines):
+                if existing.get("id") == h_dict["id"]:
+                    h_dict["audio_url"] = existing.get("audio_url")
+                    recent_headlines[i] = h_dict
+                    break
+            await broadcast_trading_event("headline_update", {
+                "id": h_dict["id"],
+                "confirmations": h_dict["confirmations"],
+                "confirmation_sources": h_dict["confirmation_sources"],
+                "combined_reliability": h_dict["combined_reliability"],
+                "priority": h_dict["priority"],
+            })
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"Confirmation dispatcher error: {e}")
+            await asyncio.sleep(1)
+
+
 # ═══════════════════════════════════════════════════════════════
 #  Trading Dispatcher — LLM Analysis Pipeline
 # ═══════════════════════════════════════════════════════════════
@@ -377,7 +408,10 @@ async def trading_dispatcher():
                         source=hl.source,
                         category=hl.category,
                         sentiment=hl.sentiment,
-                        priority=hl.priority
+                        priority=hl.priority,
+                        confirmations=hl.confirmations,
+                        confirming_sources=list(hl.confirmation_sources),
+                        reliability=hl.combined_reliability,
                     )
 
                     if llm_signal:
@@ -451,6 +485,7 @@ async def startup():
 
     # ─── Launch Core Tasks ───────────────────────────────────
     asyncio.create_task(dispatcher())                              # Headlines → UI
+    asyncio.create_task(confirmation_dispatcher())                 # Cross-source confirmations → UI
     asyncio.create_task(rss_ingester(analyze_headline))            # All registry sources
 
     # ─── Initialize Live Price Feed ──────────────────────────

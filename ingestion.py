@@ -24,6 +24,7 @@ from typing import Callable, Dict, List, Optional
 import aiohttp
 import feedparser
 
+from dedup import Deduper
 from sources import Source, enabled_sources, get_registry, user_agent_for
 
 logger = logging.getLogger("squawkbox.ingestion")
@@ -58,8 +59,11 @@ class Headline:
     impact: int = 0                     # 0-100 impact score from the filter
     confirmations: int = 1              # number of independent sources reporting it
     confirmation_sources: List[str] = field(default_factory=list)
+    combined_reliability: float = 0.0   # noisy-OR of all confirming sources' reliability
 
     def __post_init__(self):
+        if not self.combined_reliability:
+            self.combined_reliability = self.reliability
         if not self.timestamp_utc:
             self.timestamp_utc = utc_now_iso()
         if not self.confirmation_sources and self.source_id:
@@ -101,7 +105,9 @@ class LRUSet:
 
 
 headline_queue: asyncio.Queue = asyncio.Queue()
-trading_queue: asyncio.Queue = asyncio.Queue()   # fan-out for trading engine
+trading_queue: asyncio.Queue = asyncio.Queue()   # fan-out for trading engine (each story once)
+confirmation_queue: asyncio.Queue = asyncio.Queue()  # headlines whose confirmations just changed
+deduper = Deduper.from_env()
 seen_ids = LRUSet(20000)
 
 MAX_ITEM_AGE = timedelta(minutes=int(os.getenv("SQUAWK_MAX_ITEM_AGE_MIN", "180")))
@@ -384,16 +390,28 @@ async def process_items(src: Source, items: List[FeedItem], analyze_fn: Callable
         headline = build_headline(src, title, item.link, item.published, analyze_fn)
         if headline is None:
             continue
-        await emit(headline)
-        health.items_emitted += 1
-        emitted += 1
-        logger.info(f"[{src.id}] {headline.category} | {headline.title[:80]}")
+        if await emit(headline):
+            health.items_emitted += 1
+            emitted += 1
+            logger.info(f"[{src.id}] {headline.category} | {headline.title[:80]}")
     return emitted
 
 
-async def emit(headline: Headline):
-    """Single exit point for new headlines."""
-    await fan_out(headline)
+async def emit(headline: Headline) -> bool:
+    """
+    Single exit point for new headlines. Fuzzy-duplicates of a story already
+    seen in the rolling window are merged into the first headline (which gains
+    a confirmation) and are NOT sent to the UI or trading queues again.
+    Returns True when the headline was new.
+    """
+    first = deduper.check(headline)
+    if first is None:
+        await fan_out(headline)
+        return True
+    logger.debug(f"[dedup] {headline.source_id} merged into {first.source_id}: {headline.title[:70]}")
+    if deduper.last_changed:
+        await confirmation_queue.put(first)
+    return False
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -548,9 +566,9 @@ async def telegram_ingester(queue: asyncio.Queue, analyze_fn: Callable,
         if headline is None:
             return
         headline.id = _make_id(text)
-        await emit(headline)
-        telegram_health.items_emitted += 1
-        logger.info(f"[TELEGRAM] {headline.category} | {clean_text[:80]}")
+        if await emit(headline):
+            telegram_health.items_emitted += 1
+            logger.info(f"[TELEGRAM] {headline.category} | {clean_text[:80]}")
 
     try:
         await client.run_until_disconnected()

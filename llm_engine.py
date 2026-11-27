@@ -194,7 +194,10 @@ class LLMEngine:
         source: str,
         category: str,
         sentiment: str,
-        priority: int
+        priority: int,
+        confirmations: int = 1,
+        confirming_sources: Optional[list] = None,
+        reliability: Optional[float] = None,
     ) -> Optional[LLMSignal]:
         """
         Send a headline to DeepSeek R1 14B and get a structured trade signal.
@@ -216,7 +219,10 @@ class LLMEngine:
         # Acquire semaphore to limit concurrent calls
         async with self._semaphore:
             return await self._call_ollama(
-                headline_text, headline_id, source, category, sentiment, cache_key
+                headline_text, headline_id, source, category, sentiment, cache_key,
+                confirmations=confirmations,
+                confirming_sources=confirming_sources,
+                reliability=reliability,
             )
 
     async def _call_ollama(
@@ -226,15 +232,25 @@ class LLMEngine:
         source: str,
         category: str,
         sentiment: str,
-        cache_key: str
+        cache_key: str,
+        confirmations: int = 1,
+        confirming_sources: Optional[list] = None,
+        reliability: Optional[float] = None,
     ) -> Optional[LLMSignal]:
         """Make the actual API call to Ollama."""
+        evidence = ""
+        if confirmations > 1:
+            names = f" ({', '.join(confirming_sources)})" if confirming_sources else ""
+            evidence += f"Confirmed by {confirmations} independent sources{names}.\n"
+        if reliability is not None:
+            evidence += f"Source reliability score: {reliability:.2f} (0-1).\n"
         user_prompt = (
             f"BREAKING HEADLINE:\n"
             f"\"{headline_text}\"\n\n"
             f"Source: {source}\n"
             f"Category: {category}\n"
-            f"Initial Sentiment: {sentiment}\n\n"
+            f"Initial Sentiment: {sentiment}\n"
+            f"{evidence}\n"
             f"Analyze this headline and respond with the JSON trade signal."
         )
 
