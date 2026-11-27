@@ -20,7 +20,7 @@ import json
 import logging
 import math
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Awaitable, Callable, Deque, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -81,7 +81,8 @@ class FailureLimiter:
 
     def __init__(self, max_failures: int = 20, window_sec: float = 60.0, clock: Callable[[], float] = time.monotonic):
         self.max_failures, self.window, self._clock = max_failures, window_sec, clock
-        self._hits: Dict[str, Deque[float]] = {}
+        self._hits: "OrderedDict[str, Deque[float]]" = OrderedDict()     # least recently used first
+        self.max_addresses = 5000
 
     def blocked(self, ip: str) -> bool:
         q = self._hits.get(ip)
@@ -93,9 +94,10 @@ class FailureLimiter:
         return len(q) >= self.max_failures
 
     def record(self, ip: str) -> None:
-        if len(self._hits) > 5000:
-            self._hits.clear()
         self._hits.setdefault(ip, deque()).append(self._clock())
+        self._hits.move_to_end(ip)
+        while len(self._hits) > self.max_addresses:
+            self._hits.popitem(last=False)             # evict the least recently seen address, never the whole table
 
 
 class ApiState:
@@ -143,10 +145,12 @@ def extract_key(request: Request) -> Optional[str]:
 
 async def authed(request: Request, response: Response) -> subs.Subscriber:
     ip = request.client.host if request.client else "?"
-    if state.failures.blocked(ip):
-        raise HTTPException(status_code=429, detail="Too many failed authentication attempts", headers={"Retry-After": "60"})
     sub = await asyncio.to_thread(state.store.authenticate, extract_key(request))
     if sub is None:
+        # Only requests carrying an invalid or unknown key are throttled: a valid key is never locked out by someone else's
+        # bad attempts from the same address (shared NAT, a proxy).
+        if state.failures.blocked(ip):
+            raise HTTPException(status_code=429, detail="Too many failed authentication attempts", headers={"Retry-After": "60"})
         state.failures.record(ip)
         raise HTTPException(status_code=401, detail="Invalid, revoked or missing API key",
                             headers={"WWW-Authenticate": "Bearer"})

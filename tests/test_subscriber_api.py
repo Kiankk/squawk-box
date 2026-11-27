@@ -154,7 +154,21 @@ async def test_key_guessing_is_throttled_per_address(env):
     r = await env.client.get("/api/v1/me", headers=bearer("sqb_deadbeef_" + "a" * 43))
     assert r.status_code == 429 and r.headers["retry-after"] == "60"
     key, _ = env.store.create("x", "pro")
-    assert (await env.client.get("/api/v1/me", headers=bearer(key))).status_code == 429   # the blocked address stays blocked
+    assert (await env.client.get("/api/v1/me", headers=bearer(key))).status_code == 200   # a valid key is not locked out by bad guesses
+    assert (await env.client.get("/api/v1/me")).status_code == 429                          # a missing key from the blocked address is
+
+
+def test_failure_limiter_evicts_least_recently_used_instead_of_clearing():
+    clock = Clock()
+    lim = api.FailureLimiter(max_failures=2, clock=clock)
+    lim.max_addresses = 3
+    for _ in range(2):
+        lim.record("attacker")
+    assert lim.blocked("attacker")
+    for ip in ("a", "b", "attacker", "c"):                           # attacker keeps failing, so it is the most recent but one
+        lim.record(ip)
+    lim.record("d")                                                  # over capacity: the oldest ("a") goes, not the table
+    assert lim.blocked("attacker") and len(lim._hits) == 3 and "a" not in lim._hits
 
 
 async def test_per_key_rate_limit_with_headers_and_independent_buckets(env):

@@ -45,7 +45,7 @@ Send `Authorization: Bearer <key>` (or `X-API-Key: <key>`).
 | 401 | Missing, malformed, unknown, wrong or revoked key (`WWW-Authenticate: Bearer`). The response never echoes the key. |
 | 403 | The plan does not include this (webhooks). |
 | 422 | Bad parameter (`since`, `min_confidence`, webhook URL ...). |
-| 429 | Rate limit, too many failed attempts from your address (20 per minute), or too many concurrent streams. `Retry-After` is set. |
+| 429 | Rate limit, too many requests with an invalid key from your address (20 per minute; a valid key is never blocked by them), or too many concurrent streams. `Retry-After` is set. |
 
 Every authenticated response carries `X-RateLimit-Limit` and `X-RateLimit-Remaining`. The limit is a token bucket of the
 per-minute rate per key, refilled continuously; opening a stream costs one request.

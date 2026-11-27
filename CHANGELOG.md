@@ -97,6 +97,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Bad-key limiter.** One address's failed attempts no longer lock valid keys out (only requests with an invalid or unknown key are
+  throttled), and the table evicts the least recently used address instead of being cleared at 5000 entries, which reset every block.
 - **Subscribers saw card internals.** `entitled()` now also filters `conflicts` to the key's entitled assets (they quoted other cards'
   headlines) and strips the rules engine's `playbook` ids and every `extra` field except `release` and `filing`.
 - **`PUT /api/v1/webhook` wiped the watchlist.** It replaced all filters, silently dropping a watchlist set earlier. It now merges: filters
