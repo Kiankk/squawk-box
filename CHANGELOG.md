@@ -97,6 +97,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Subscribers saw card internals.** `entitled()` now also filters `conflicts` to the key's entitled assets (they quoted other cards'
+  headlines) and strips the rules engine's `playbook` ids and every `extra` field except `release` and `filing`.
 - **`PUT /api/v1/webhook` wiped the watchlist.** It replaced all filters, silently dropping a watchlist set earlier. It now merges: filters
   the request does not mention are kept, an empty value clears one, and a changed watchlist calls the watchlist-change hook.
 - **Fast-path card task leak.** `_card_fast` kept an entry for every headline that never reached the slow path. Entries now remove

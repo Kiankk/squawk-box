@@ -786,3 +786,18 @@ async def test_put_webhook_merges_into_existing_filters_and_notifies(env):
         assert "categories" not in r.json()["filters"] and r.json()["filters"]["min_confidence"] == 0.7
     finally:
         api.state.on_watchlist_change = None
+
+
+def test_entitled_view_filters_conflicts_and_strips_internals():
+    sub = subs.Subscriber("k", "n", "basic", 30, None, ("DXY",))
+    c = card("c1", assets=(("DXY", "UP"), ("BTC", "DOWN")))
+    c["conflicts"] = [{"card_id": "x", "asset": "DXY", "headline": "ok", "direction": "DOWN", "confidence": 0.6, "created_ms": T0},
+                      {"card_id": "y", "asset": "BTC", "headline": "secret crypto story", "direction": "UP", "confidence": 0.6, "created_ms": T0}]
+    c["playbook"] = {"theme": "monetary_policy", "pole": "pos", "triggers": ["mp-hawkish"], "rule_of_thumb": True}
+    c["extra"] = {"release": {"indicator": "CPI"}, "merged": [1], "merged_headline_ids": ["h"], "watchlist_hits": [1]}
+    view = sub.entitled(c)
+    assert [x["asset"] for x in view["conflicts"]] == ["DXY"] and "secret crypto story" not in json.dumps(view)
+    assert view["playbook"] is None and view["extra"] == {"release": {"indicator": "CPI"}}
+    assert len(c["conflicts"]) == 2 and c["playbook"] and "merged" in c["extra"]                  # original untouched
+    full = subs.Subscriber("k", "n", "pro", 1, None, None).entitled(c)
+    assert full["playbook"] is None and len(full["conflicts"]) == 2

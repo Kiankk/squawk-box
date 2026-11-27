@@ -65,15 +65,20 @@ def parse_list(value, upper: bool = True) -> Optional[Tuple[str, ...]]:
     return out or None
 
 
+PUBLIC_EXTRA = ("release", "filing")             # the parsed figure and the 8-K items; everything else in `extra` is internal
+
+
 def subscriber_view(card: dict) -> dict:
     """
-    A card with the operator's private watchlist details removed: the matched `watchlist_hits` and the "On your watchlist"
-    wording describe the operator's own list, not the subscriber's. Returns a copy; the input is untouched.
+    A card as a subscriber receives it: no rules-engine `playbook` internals, only the public parts of `extra` (never the operator's
+    `watchlist_hits`), and no "On your watchlist" wording, which describes the operator's own list. A copy; the input is untouched.
     """
     out = dict(card)
+    if out.get("playbook") is not None:
+        out["playbook"] = None                    # the rules engine's theme and trigger ids are internals (key kept: stable schema)
     extra = card.get("extra")
-    if isinstance(extra, dict) and "watchlist_hits" in extra:
-        out["extra"] = {k: v for k, v in extra.items() if k != "watchlist_hits"}
+    if isinstance(extra, dict):
+        out["extra"] = {k: v for k, v in extra.items() if k in PUBLIC_EXTRA}
     thesis = card.get("thesis")
     if isinstance(thesis, str) and "watchlist" in thesis.lower():
         out["thesis"] = re.sub(r"on your watchlist", "Watchlist match", thesis, flags=re.I)
@@ -115,7 +120,9 @@ class Subscriber:
         legs = [l for l in card.get("assets", []) if l.get("asset") in self.assets]
         if not legs:
             return None
-        return {**card, "assets": legs}
+        # a conflict names another card's headline on an asset: show only those on assets this key is entitled to
+        conflicts = [c for c in card.get("conflicts", []) if c.get("asset") in self.assets]
+        return {**card, "assets": legs, "conflicts": conflicts}
 
     def public(self) -> dict:
         """Safe to show the subscriber: never the hash, never the webhook secret."""

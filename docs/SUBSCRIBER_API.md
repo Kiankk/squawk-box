@@ -168,9 +168,9 @@ be a stopword (`the`, `and`, `of`, ...), and a key holds at most 100; a bad term
 | `confidence` | 0-1 heuristic or model estimate. **Not a measured hit rate.** |
 | `source`, `source_label`, `source_reliability`, `confirmations`, `confirmation_sources` | Who reported it and how many independent sources did |
 | `invalidation` | `{text, window_min, expires_ms}`: what would make the call wrong, and until when a retraction invalidates it |
-| `conflicts[]`, `challenges[]` | Recent opposing cards on the same asset; weaker-source contradictions |
+| `conflicts[]`, `challenges[]` | Recent opposing cards on the same asset (only assets your key is entitled to); weaker-source contradictions |
 | `status`, `invalidated_at`, `invalidated_by` | `active` or `invalidated`, with the headline that retracted or contradicted it |
-| `playbook`, `extra` | Rules cards: the theme and trigger ids. Release cards: the parsed release. Filing cards: the 8-K items, severity and lean. Filing cards: the 8-K fields. The operator's `watchlist_hits` and "your watchlist" wording are removed from what subscribers receive. |
+| `extra` | Release cards: the parsed release. Filing cards: the 8-K items, severity and lean. The rules engine's `playbook` ids (the field is always `null`), the operator's `watchlist_hits` and any other internals are removed, as is "your watchlist" wording. |
 
 ## Exposing the server publicly
 
