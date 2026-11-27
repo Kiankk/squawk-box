@@ -340,9 +340,8 @@ async def get_briefing(format: str = "md", hours: Optional[float] = None, top: O
 
 @app.get("/api/watchlist")
 async def get_watchlist():
-    """The operator watchlist (tickers, companies, themes), plus how many subscriber terms are merged into the matcher."""
-    return JSONResponse({**watchlist_mod.current.to_dict(), "subscriber_terms": len(watchlist_mod.current._extra_terms),
-                         "file": watchlist_mod.default_path()})
+    """The operator watchlist (tickers, companies, themes). Subscriber terms are per-key delivery filters and not part of it."""
+    return JSONResponse({**watchlist_mod.current.to_dict(), "file": watchlist_mod.default_path()})
 
 
 @app.put("/api/watchlist", dependencies=[Depends(require_write_access)])
@@ -358,11 +357,6 @@ async def put_watchlist(request: Request):
     path = wl.save()
     watchlist_mod.set_current(wl)
     return JSONResponse({**wl.to_dict(), "file": path})
-
-
-async def _refresh_subscriber_watchlists() -> None:
-    terms = await asyncio.to_thread(subscriber_api.state.store.watchlist_terms)
-    watchlist_mod.current.set_extra_terms(terms)
 
 
 @app.get("/api/filings/status")
@@ -999,15 +993,10 @@ async def _startup():
         logger.error(f"Briefing disabled: {e}")
     subscriber_api.state.db_getter = lambda: get_db()
     watchlist_mod.set_current(watchlist_mod.Watchlist.load())
-    subscriber_api.state.on_watchlist_change = _refresh_subscriber_watchlists
-    try:
-        await _refresh_subscriber_watchlists()
-    except Exception as e:
-        logger.warning(f"Subscriber watchlists not loaded: {e}")
     if filings.filings_enabled():
         _spawn(filings.get_ticker_map().run(), 'sec_ticker_map')                 # CIK -> ticker for 8-K headlines
     logger.info(f"✓ Watchlist: {len(watchlist_mod.current.tickers)} tickers, {len(watchlist_mod.current.companies)} companies, "
-                f"{len(watchlist_mod.current.themes)} themes, {len(watchlist_mod.current._extra_terms)} subscriber terms")
+                f"{len(watchlist_mod.current.themes)} themes")
     card_service.add_listener(subscriber_api.state.hub.on_card_event)       # SSE streams
     try:
         from webhooks import WebhookDispatcher

@@ -65,6 +65,22 @@ def parse_list(value, upper: bool = True) -> Optional[Tuple[str, ...]]:
     return out or None
 
 
+def subscriber_view(card: dict) -> dict:
+    """
+    A card with the operator's private watchlist details removed: the matched `watchlist_hits` and the "On your watchlist"
+    wording describe the operator's own list, not the subscriber's. Returns a copy; the input is untouched.
+    """
+    out = dict(card)
+    extra = card.get("extra")
+    if isinstance(extra, dict) and "watchlist_hits" in extra:
+        out["extra"] = {k: v for k, v in extra.items() if k != "watchlist_hits"}
+    thesis = card.get("thesis")
+    if isinstance(thesis, str) and "watchlist" in thesis.lower():
+        out["thesis"] = re.sub(r"on your watchlist", "Watchlist match", thesis, flags=re.I)
+        out["thesis"] = re.sub(r"your watchlist", "the watchlist", out["thesis"], flags=re.I)
+    return out
+
+
 @dataclass
 class Subscriber:
     key_id: str
@@ -93,6 +109,7 @@ class Subscriber:
         """The card as this subscriber may see it (legs trimmed to entitled assets), or None when nothing is entitled."""
         if self.categories is not None and card.get("category") not in self.categories:
             return None
+        card = subscriber_view(card)
         if self.assets is None:
             return card
         legs = [l for l in card.get("assets", []) if l.get("asset") in self.assets]
@@ -278,18 +295,6 @@ class KeyStore:
                 "SELECT * FROM api_keys WHERE revoked_ms IS NULL AND webhook_url IS NOT NULL AND webhook_url != ''").fetchall()
         return [s for s in (self._from_row(r) for r in rows) if s.webhooks_allowed]
 
-    def watchlist_terms(self) -> List[str]:
-        """Every active subscriber's watchlist terms: they extend what the headline matcher looks for."""
-        with self._lock:
-            rows = self._conn.execute("SELECT filters FROM api_keys WHERE revoked_ms IS NULL AND filters IS NOT NULL").fetchall()
-        terms: List[str] = []
-        for r in rows:
-            try:
-                terms += json.loads(r["filters"]).get("watchlist", [])
-            except (ValueError, AttributeError):
-                continue
-        return terms
-
     def log_delivery(self, key_id: str, event_seq: int, attempts: int, ok: bool, status: Optional[int], error: str = "") -> None:
         with self._lock:
             self._conn.execute(
@@ -360,9 +365,41 @@ def clean_filters(raw: Optional[dict]) -> dict:
             out[k] = list(v)[:50]
     wl = parse_list(raw.get("watchlist"), upper=False)
     if wl:
-        if any(len(w) > 60 for w in wl):
+        out["watchlist"] = clean_watchlist_terms(wl)
+    return out
+
+
+MAX_WATCHLIST_TERMS = 100
+_TICKER_TERM = re.compile(r"^[A-Z]{1,5}(?:[.-][A-Z])?$")
+# Words that appear in nearly every headline: a term like this would match everything and defeat the filter.
+_TERM_STOPLIST = frozenset("""
+a an the and or of to in on at by for from with as is are was were be been it its this that these those not no
+has have had will would can could may new says said say news stock stocks market markets today after over
+""".split())
+
+
+def clean_watchlist_terms(terms: Sequence[str]) -> List[str]:
+    """
+    Validate a subscriber's watchlist terms. They only filter that subscriber's own deliveries, but a junk term ("the") would
+    match every card, so reject it: at most MAX_WATCHLIST_TERMS, 2-60 characters, a ticker-shaped upper-case symbol or a
+    phrase of 3+ characters, and never a stopword.
+    """
+    out: List[str] = []
+    for raw in terms:
+        t = str(raw).strip()
+        bare = t.lstrip("$")
+        if len(t) > 60:
             raise ValueError("watchlist terms are limited to 60 characters")
-        out["watchlist"] = list(wl)[:200]
+        if len(bare) < 2:
+            raise ValueError(f"watchlist term {t!r} is too short")
+        if bare.lower() in _TERM_STOPLIST:
+            raise ValueError(f"watchlist term {t!r} is too common to be useful")
+        if len(bare) < 3 and not _TICKER_TERM.match(bare):
+            raise ValueError(f"watchlist term {t!r} must be an upper-case ticker or at least 3 characters")
+        if t not in out:
+            out.append(t)
+    if len(out) > MAX_WATCHLIST_TERMS:
+        raise ValueError(f"at most {MAX_WATCHLIST_TERMS} watchlist terms per key")
     return out
 
 

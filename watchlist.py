@@ -8,8 +8,9 @@ A headline that matches
   * gets a card for the matched tickers (card_service / signal_card.entity_card), direction from the headline's own tone or
     WATCH when it has none. A theme-only match boosts priority but names no asset, so it makes no card.
 
-Two sources feed one matcher: the operator's file (`SQUAWK_WATCHLIST_FILE`, edited by hand or through `PUT /api/watchlist`) and
-the terms subscribers set on their own keys (`PUT /api/v1/watchlist`, also used as their webhook filter).
+The matcher is the operator's own: the file `SQUAWK_WATCHLIST_FILE`, edited by hand or through `PUT /api/watchlist`. Subscriber
+terms (`PUT /api/v1/watchlist`, `filters.watchlist`) are NOT part of it: they only filter what is delivered to that subscriber
+(see subscribers.card_matches_filters) and never raise priority, reach the LLM or the trading pipeline, or create cards.
 
 File format (JSON):
 
@@ -102,7 +103,6 @@ class Watchlist:
             self.themes.append({"name": name, "keywords": kws[:30]})
         if len(self.tickers) + len(self.companies) + len(self.themes) > MAX_ENTRIES:
             raise ValueError(f"at most {MAX_ENTRIES} entries")
-        self._extra_terms: List[str] = []
         self._compile()
 
     # ─── construction ───
@@ -142,13 +142,6 @@ class Watchlist:
         os.replace(tmp, path)
         return path
 
-    # ─── subscriber terms ───
-
-    def set_extra_terms(self, terms: Iterable[str]) -> None:
-        """Terms from subscribers' own watchlists: an upper-case ticker (`AAPL`, `$AAPL`) or a phrase."""
-        self._extra_terms = sorted({t.strip() for t in terms if t and t.strip()})[:2000]
-        self._compile()
-
     # ─── matching ───
 
     def _compile(self) -> None:
@@ -170,12 +163,6 @@ class Watchlist:
             self._matchers.append((Hit("company", c["name"], c["ticker"]), pats))
         for t in self.themes:
             self._matchers.append((Hit("theme", t["name"]), [_phrase(k) for k in t["keywords"]]))
-        for term in self._extra_terms:
-            bare = term.lstrip("$")
-            if _TICKER_OK.match(bare) and (term.startswith("$") or bare.isupper()):
-                add_ticker(bare, "ticker", bare)
-            elif len(bare) >= 3:
-                self._matchers.append((Hit("company", bare, None), [_phrase(bare)]))
 
     def __bool__(self) -> bool:
         return bool(self._matchers)
@@ -205,10 +192,8 @@ class Watchlist:
 current = Watchlist()
 
 
-def set_current(w: Watchlist, keep_extra: bool = True) -> None:
+def set_current(w: Watchlist) -> None:
     global current
-    if keep_extra:
-        w.set_extra_terms(current._extra_terms)
     current = w
 
 

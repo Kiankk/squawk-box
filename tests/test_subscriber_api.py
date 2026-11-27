@@ -183,7 +183,7 @@ def test_entitlement_trims_assets_and_blocks_categories():
     assert [l["asset"] for l in view["assets"]] == ["DXY", "GOLD"] and len(c["assets"]) == 3       # original untouched
     assert sub.entitled(card("c2", category="CRYPTO")) is None
     assert sub.entitled(card("c3", assets=(("BTC", "UP"),))) is None                                  # nothing entitled left
-    assert subs.Subscriber("k", "n", "pro", 1, None, None).entitled(c) is c
+    assert subs.Subscriber("k", "n", "pro", 1, None, None).entitled(c) == c
 
 
 async def test_plan_defaults_and_key_overrides(env):

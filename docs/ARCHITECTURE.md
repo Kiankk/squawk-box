@@ -85,7 +85,7 @@ flowchart LR
 | `card_service.py` | Decides when cards are produced, persists `cards` / `card_events`, fans events out to the WebSocket, alerts and other listeners. |
 | `track_record.py` | Prices every card leg at +1/+5/+15/+60 min from free 1-minute bars (no lookahead, unpriced assets excluded) and aggregates hit rate, mean and median return with sample sizes. |
 | `subscribers.py`, `subscriber_api.py`, `webhooks.py` | Paid API: hashed keys, plans and entitlements, rate limits, `/api/v1` polling and SSE, signed webhooks. |
-| `filings.py`, `watchlist.py` | SEC 8-K item classification and CIK -> ticker map; operator and subscriber watchlists that boost priority and make entity cards. |
+| `filings.py`, `watchlist.py` | SEC 8-K item classification and CIK -> ticker map; the operator watchlist that boosts priority and makes entity cards. |
 | `briefing.py` | Daily pre-market digest (top cards, calendar, yesterday's track record) as Markdown / HTML / JSON, CLI, `GET /api/briefing` and an optional scheduled delivery through the alert channels. |
 | `rules_signal.py` | Deterministic signal from the filter output. Pure function: same input, same output. Used as the live fallback and as the default backtest signal. |
 | `signal_manager.py` | The risk brain. Twelve sequential gates, position sizing by confidence tier, SL/TP derivation, daily counters persisted per UTC day. Accepts an injectable clock so the backtester runs the identical code on simulated time. |
@@ -280,8 +280,8 @@ card_service event {seq, type, card}
 ## Watchlists and SEC 8-K intelligence
 
 **Watchlist** (`watchlist.py`). Tickers, companies (name, ticker, aliases) and themes (keywords), from a JSON file
-(`SQUAWK_WATCHLIST_FILE`, rewritten by `PUT /api/watchlist`) merged with the terms subscribers set on their own keys
-(`PUT /api/v1/watchlist`, which are also their webhook filter). A matching headline is flagged (`watchlist_hits`), its priority
+(`SQUAWK_WATCHLIST_FILE`, rewritten by `PUT /api/watchlist`). It is the operator's own: the terms
+subscribers set on their keys (`PUT /api/v1/watchlist`) are only a per-subscriber delivery filter and never reach this matcher. A matching headline is flagged (`watchlist_hits`), its priority
 is raised to 3 so it reaches the signal stage even when no filter category matched it (noise such as "5 stocks to buy: ..." never
 matches), and it gets a card for the matched tickers in the fast path, before any LLM: direction from the headline's own tone, or
 `WATCH` when it has none. A theme-only match raises priority but names no asset, so it makes no card. Ticker matching is conservative:

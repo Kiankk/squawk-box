@@ -106,7 +106,7 @@ class ApiState:
         self.streams: Dict[str, int] = {}
         self.db_getter: Optional[Callable[[], Awaitable]] = None
         self.webhooks = None
-        self.on_watchlist_change: Optional[Callable[[], Awaitable]] = None     # server: refresh the headline matcher
+        self.on_watchlist_change: Optional[Callable[[], Awaitable]] = None     # called after a subscriber changes their watchlist filter
 
     @property
     def store(self) -> subs.KeyStore:
@@ -364,9 +364,9 @@ async def get_watchlist(sub: subs.Subscriber = Depends(authed)):
 @router.put("/watchlist")
 async def put_watchlist(request: Request, sub: subs.Subscriber = Depends(authed)):
     """
-    Replace your watchlist: {"terms": ["AAPL", "$NVDA", "Federal Reserve", "AI chips"]}. Upper-case tickers match `$AAPL`,
-    `(AAPL)`, `NASDAQ: AAPL` or a bare AAPL (3+ letters); anything else matches as whole words in the headline. Headlines that
-    match get raised priority and a card even when no market category applies, and the terms filter your webhook.
+    Replace your watchlist: {"terms": ["AAPL", "$NVDA", "Federal Reserve", "AI chips"]}, at most 100 terms. A term matches a
+    ticker leg or appears as whole words in a card's headline or thesis. The terms are a filter on what is delivered to you
+    (cards, stream, webhook): they do not change what the server watches, prioritises or analyses for anyone, yours included.
     """
     raw = await request.body()
     if len(raw) > 65_536:

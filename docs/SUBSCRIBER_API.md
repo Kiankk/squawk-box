@@ -147,10 +147,11 @@ PUT /api/v1/webhook
 PUT /api/v1/watchlist     {"terms": ["AAPL", "$NVDA", "Federal Reserve", "AI chips"]}      -> {"terms": [...]}
 ```
 
-Your terms are used twice: they are your watchlist **filter** for webhooks, polling and streams when you pass `watchlist=`, and they
-are merged into the server's headline matcher, so a headline that mentions one gets raised priority and a card (direction from the
-headline's tone, or `WATCH`) even when no market category matched it. Upper-case tickers match `$AAPL`, `(AAPL)`, `NASDAQ: AAPL` or a bare
-`AAPL` of three or more letters; anything else matches as whole words, case-insensitively. Up to 200 terms of 60 characters.
+Your terms are a private **filter** on what is delivered to you: they apply to your webhook, and to polling and streams when you pass
+`watchlist=`. They are never shared: they do not change priority, what the model analyses, which cards exist, or what other subscribers see
+(the operator's own watchlist is a separate file). A term matches a ticker leg (`AAPL` or `$AAPL`) or appears as whole words in a card's
+headline or thesis, case-insensitively. Terms must be 2-60 characters (under 3 characters only an upper-case ticker such as `GS`), may not
+be a stopword (`the`, `and`, `of`, ...), and a key holds at most 100; a bad term makes the request fail with 422.
 
 ## The card
 
@@ -166,7 +167,7 @@ headline's tone, or `WATCH`) even when no market category matched it. Upper-case
 | `invalidation` | `{text, window_min, expires_ms}`: what would make the call wrong, and until when a retraction invalidates it |
 | `conflicts[]`, `challenges[]` | Recent opposing cards on the same asset; weaker-source contradictions |
 | `status`, `invalidated_at`, `invalidated_by` | `active` or `invalidated`, with the headline that retracted or contradicted it |
-| `playbook`, `extra` | Rules cards: the theme and trigger ids. Release cards: the parsed release. Filing cards: the 8-K items, severity and lean. Watchlist and filing cards: `watchlist_hits`. |
+| `playbook`, `extra` | Rules cards: the theme and trigger ids. Release cards: the parsed release. Filing cards: the 8-K items, severity and lean. Filing cards: the 8-K fields. The operator's `watchlist_hits` and "your watchlist" wording are removed from what subscribers receive. |
 
 ## Exposing the server publicly
 

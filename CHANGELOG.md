@@ -97,6 +97,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Subscriber watchlists were global.** One key's terms were merged into the server's headline matcher, so a junk term such as "the"
+  raised priority, fed the LLM and trading pipeline and created shared entity cards for everyone. Subscriber terms are now only a
+  per-key delivery filter; the operator's own watchlist file stays the only global one. Terms are validated (2-60 characters, a
+  ticker or 3+ characters, stopwords rejected, at most 100 per key), the silent 2000-term truncation is gone, and `watchlist_hits` and
+  "your watchlist" wording are stripped from cards delivered to subscribers. `GET /api/watchlist` no longer reports `subscriber_terms`.
 - **A second data release cancelled the first's card and lost its own.** DATA_RELEASE cards are no longer invalidated by contradiction
   matching (CPI then core CPI, or any new print), only by an explicit revision or correction of the same indicator; an invalidation
   can no longer suppress a release card; the contradiction check ignores headlines whose figures differ, as dedup does.

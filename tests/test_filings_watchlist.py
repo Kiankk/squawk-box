@@ -255,7 +255,7 @@ def test_company_and_theme_matching_and_known_ticker():
     assert wl.tickers_of(wl.match("AAPL and $NVDA and semiconductor")) == ["AAPL", "NVDA"]
 
 
-def test_watchlist_validation_roundtrip_and_subscriber_terms(tmp_path):
+def test_watchlist_validation_roundtrip(tmp_path):
     wl = watchlist.Watchlist.from_dict(WL)
     path = str(tmp_path / "deep" / "watchlist.json")
     wl.save(path)
@@ -268,9 +268,7 @@ def test_watchlist_validation_roundtrip_and_subscriber_terms(tmp_path):
                 {"themes": [{"name": "x", "keywords": ["a"]}]}, {"themes": [{"name": "x"}]}, [], {"tickers": ["1BAD"]}):
         with pytest.raises(ValueError):
             watchlist.Watchlist.from_dict(bad)
-    wl.set_extra_terms(["TSLA", "$AMD", "Federal Reserve", "x", ""])
-    assert names(wl.match("TSLA and AMD up")) == ["AMD", "TSLA"] and names(wl.match("Federal Reserve minutes")) == ["Federal Reserve"]
-    assert wl.match("fed speech") == [] and len(wl.to_dict()["tickers"]) == 3          # subscriber terms are not written to the file
+    assert not hasattr(wl, "set_extra_terms")                                           # subscriber terms never enter the matcher
 
 
 def test_apply_flags_and_raises_priority(monkeypatch):
@@ -397,7 +395,7 @@ async def client(tmp_path, monkeypatch):
     api.state.store = store
     api.state.limits = subs.RateLimits()
     api.state.failures = api.FailureLimiter()
-    api.state.on_watchlist_change = server._refresh_subscriber_watchlists
+    api.state.on_watchlist_change = getattr(server, "_refresh_subscriber_watchlists", None)
     local = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app, client=("127.0.0.1", 5000)), base_url="http://t",
                               headers={"X-Requested-With": "squawkbox"})
     remote = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app, client=("203.0.113.9", 5000)), base_url="http://t")
@@ -425,7 +423,7 @@ async def test_operator_watchlist_api_persists_and_applies(client, tmp_path):
     assert watchlist.current.match("AAPL jumps")                                              # a rejected write changes nothing
 
 
-async def test_subscriber_watchlist_feeds_the_matcher_and_the_webhook_filter(client):
+async def test_subscriber_watchlist_is_a_private_delivery_filter_only(client):
     _, remote, store = client
     key, sub = store.create("w", "pro")
     h = {"Authorization": f"Bearer {key}"}
@@ -434,14 +432,49 @@ async def test_subscriber_watchlist_feeds_the_matcher_and_the_webhook_filter(cli
     assert r.status_code == 200
     got = r.json()["terms"]
     assert "Federal Reserve" in got and "AMD" not in got and "$AMD" in got                    # normalised, not upper-cased wholesale
-    assert watchlist.current.match("TSLA recalls cars") and watchlist.current.match("Federal Reserve minutes")
+    assert not watchlist.current.match("TSLA recalls cars") and not watchlist.current.match("Federal Reserve minutes")   # global matcher untouched
     assert store.get(sub.key_id).filters["watchlist"] == got
     assert subs.card_matches_filters({"confidence": 0.7, "category": "X", "assets": [], "headline": "Federal Reserve minutes"},
                                      store.get(sub.key_id).filters)
     assert (await remote.put("/api/v1/watchlist", headers=h, json={"terms": "x"})).status_code == 422
     assert (await remote.put("/api/v1/watchlist", headers=h, json={"terms": []})).json() == {"terms": []}
-    assert not watchlist.current.match("TSLA recalls cars")                                    # emptied: matcher updated
     assert (await remote.get("/api/v1/watchlist")).status_code == 401
+
+
+async def test_junk_subscriber_terms_are_rejected(client):
+    _, remote, store = client
+    key, _ = store.create("w", "pro")
+    h = {"Authorization": f"Bearer {key}"}
+    for bad in (["the"], ["AND"], ["of"], ["x"], ["ab"], ["$a"], ["new"], [f"T{i}" for i in range(101)]):
+        assert (await remote.put("/api/v1/watchlist", headers=h, json={"terms": bad})).status_code == 422, bad
+    ok = await remote.put("/api/v1/watchlist", headers=h, json={"terms": ["GS", "AAPL", "oil"]})
+    assert ok.status_code == 200 and len(ok.json()["terms"]) == 3
+
+
+async def test_one_subscribers_term_does_not_leak_into_priority_or_other_subscribers(client):
+    _, remote, store = client
+    ka, sub_a = store.create("a", "pro")
+    _, sub_b = store.create("b", "pro")
+    # a junk term gets in however it can (validation, a legacy row, a CLI edit): it must stay A's private filter
+    await remote.put("/api/v1/watchlist", headers={"Authorization": f"Bearer {ka}"}, json={"terms": ["the"]})
+    store.set_filters(sub_a.key_id, {"watchlist": ["the"]})
+    if api.state.on_watchlist_change is not None:
+        await api.state.on_watchlist_change()
+    h = Headline(id="x", timestamp="t", source="WEB/RSS", category="BREAKING", sentiment="NEUTRAL",
+                 title="The Fed will hold the meeting", priority=1, impact=10)
+    assert not watchlist.apply(h) and h.priority == 1 and h.watchlist_hits == []
+    card = {"id": "c", "confidence": 0.7, "category": "FED_SPEAK", "assets": [], "headline": "Fed holds", "thesis": "t"}
+    assert subs.card_matches_filters(card, store.get(sub_b.key_id).filters)                 # B is unaffected by A's filter
+
+
+def test_cards_for_other_subscribers_carry_no_operator_watchlist_details():
+    card = {"id": "c", "category": "BREAKING", "assets": [{"asset": "TICKER:AAPL", "direction": "UP"}],
+            "thesis": "On your watchlist (Apple). The headline's own tone is positive.", "headline": "AAPL up",
+            "extra": {"watchlist_hits": [{"kind": "ticker", "name": "AAPL", "ticker": "AAPL"}], "release": {"x": 1}}}
+    view = subs.Subscriber("k", "n", "pro", 1, None, None).entitled(card)
+    assert "watchlist_hits" not in view["extra"] and view["extra"]["release"] == {"x": 1}
+    assert "your watchlist" not in view["thesis"].lower()
+    assert "watchlist_hits" in card["extra"] and "your watchlist" in card["thesis"].lower()      # original untouched
 
 
 async def test_filings_status_endpoint(client, tmap):
