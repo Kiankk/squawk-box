@@ -14,7 +14,8 @@ All notable changes to this project are documented here. The format follows
 - **CSRF on mutating endpoints.** Without an API key, `toggle`, `close-all` and `close/{id}` now also require
   `X-Requested-With: squawkbox` and an allowlisted/localhost `Origin`/`Referer`; `/ws` refuses non-allowlisted origins.
   `toggle` accepts `{"enabled": bool}`. The dashboard sends the header.
-
+- **LLM parsing.** Non-finite or out-of-range confidence (NaN, inf, negative, >100) and unknown/empty instruments now
+  yield `NO_TRADE`; values in (1, 100] are read as percentages; there is no default-to-BTC or substring matching.
 
 ## [2.2.0]
 

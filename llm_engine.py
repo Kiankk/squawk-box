@@ -15,6 +15,7 @@ Key design decisions:
 import asyncio
 import aiohttp
 import json
+import math
 import re
 import time
 import hashlib
@@ -152,6 +153,20 @@ def build_user_prompt(
         f"{evidence}\n"
         f"Analyze this headline and respond with the JSON trade signal."
     )
+
+
+def _normalise_confidence(value) -> Optional[float]:
+    """Return a confidence in [0, 1], or None if it is unusable (NaN/inf, negative, > 100, not a number).
+    Values in (1, 100] are read as percentages."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        conf = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(conf) or conf < 0 or conf > 100:
+        return None
+    return conf / 100.0 if conf > 1 else conf
 
 
 class LLMEngine:
@@ -389,22 +404,20 @@ class LLMEngine:
         if direction not in ('LONG', 'SHORT', 'NO_TRADE'):
             direction = 'NO_TRADE'
 
-        instrument = str(parsed.get('instrument', 'BTC')).upper()
-        valid_instruments = set(cfg.INSTRUMENT_CONFIG.keys())
-        if instrument not in valid_instruments:
-            # Try to match partial names
-            for valid in valid_instruments:
-                if valid in instrument or instrument in valid:
-                    instrument = valid
-                    break
-            else:
-                instrument = 'BTC'  # fallback
+        # Instrument must be an exact, configured symbol. No default-to-BTC, no fuzzy/substring matching
+        # (an empty string is a substring of everything): anything else is a NO_TRADE.
+        raw_instrument = parsed.get('instrument')
+        instrument = raw_instrument.strip().upper() if isinstance(raw_instrument, str) else ''
+        if instrument not in cfg.INSTRUMENT_CONFIG:
+            logger.warning(f"LLM returned unknown instrument {raw_instrument!r}; treating as NO_TRADE")
+            instrument = 'NONE'
+            direction = 'NO_TRADE'
 
-        try:
-            confidence = float(parsed.get('confidence', 0))
-            confidence = max(0.0, min(1.0, confidence))
-        except (ValueError, TypeError):
+        confidence = _normalise_confidence(parsed.get('confidence', 0))
+        if confidence is None:
+            logger.warning(f"LLM returned invalid confidence {parsed.get('confidence')!r}; treating as NO_TRADE")
             confidence = 0.0
+            direction = 'NO_TRADE'
 
         urgency = str(parsed.get('urgency', 'WATCH')).upper()
         if urgency not in ('IMMEDIATE', 'WATCH', 'IGNORE'):
