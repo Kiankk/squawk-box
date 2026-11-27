@@ -1,0 +1,198 @@
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+import server
+from executor import PaperExecutor
+from signal_manager import SignalManager
+
+
+class FakeFeed:
+    async def get_price(self, instrument):
+        return 100.0
+
+
+class FakeCursor:
+    async def fetchone(self):
+        return (1,)
+
+
+class FakeInnerDB:
+    async def execute(self, *_):
+        return FakeCursor()
+
+
+class FakeDB:
+    _db = FakeInnerDB()
+
+    async def get_trade_history(self, n):
+        return [{"id": "t1"}]
+
+    async def get_recent_signals(self, n):
+        return []
+
+    async def get_performance_stats(self):
+        return {"total_trades": 0}
+
+    async def get_equity_history(self, n):
+        return []
+
+    async def get_sentiment_distribution(self, n):
+        return {"BULLISH": 0, "BEARISH": 0, "NEUTRAL": 0}
+
+    async def insert_trade(self, t):
+        pass
+
+    async def close_trade(self, *a):
+        pass
+
+
+class FakeLLM:
+    is_healthy = True
+    stats = {"total_calls": 0}
+
+    async def check_health(self):
+        return True
+
+
+@pytest.fixture
+def env(monkeypatch):
+    async def _db():
+        return FakeDB()
+
+    async def _llm():
+        return FakeLLM()
+
+    mgr = SignalManager()
+    ex = PaperExecutor()
+    ex._price_feed = FakeFeed()
+    monkeypatch.setattr(server, "get_db", _db)
+    monkeypatch.setattr(server, "get_llm_engine", _llm)
+    monkeypatch.setattr(server, "_signal_manager", mgr)
+    monkeypatch.setattr(server, "_executor", ex)
+    import executor as executor_mod
+    monkeypatch.setattr(executor_mod, "get_signal_manager", lambda: mgr)
+    monkeypatch.setattr(executor_mod, "get_db", _db)
+    monkeypatch.delenv("SQUAWK_API_KEY", raising=False)
+    return mgr, ex
+
+
+@pytest.fixture
+def local(env):
+    return TestClient(server.app, client=("127.0.0.1", 50000))
+
+
+@pytest.fixture
+def remote(env):
+    return TestClient(server.app, client=("203.0.113.9", 50000))
+
+
+def test_read_endpoints_open_to_everyone(remote):
+    assert remote.get("/api/headlines").status_code == 200
+    assert remote.get("/api/stats").status_code == 200
+    assert remote.get("/api/trading/trades").json() == [{"id": "t1"}]
+    assert remote.get("/api/trading/positions").json() == []
+    assert remote.get("/api/trading/status").json()["mode"] == "PAPER"
+    assert remote.get("/api/trading/performance").status_code == 200
+
+
+def test_index_served(local):
+    r = local.get("/")
+    assert r.status_code == 200 and "SQUAWK" in r.text.upper()
+
+
+def test_sources_endpoint(local):
+    rows = local.get("/api/sources").json()
+    assert len(rows) >= 30
+    row = next(r for r in rows if r["id"] == "fed_press")
+    assert {"label", "url", "poll_interval", "reliability", "enabled", "category_hint", "health"} <= set(row)
+    assert "status" in row["health"] and "consecutive_failures" in row["health"]
+
+
+def test_health_endpoint(local):
+    body = local.get("/api/health").json()
+    assert body["status"] in ("ok", "degraded")
+    assert body["db"]["ok"] is True and body["ollama"]["reachable"] is True
+    assert body["executor"]["mode"] == "PAPER" and body["executor"]["ready"] is True
+    assert body["ingesters"]["sources_enabled"] >= 30
+    assert "uptime_sec" in body and "version" in body
+
+
+def test_health_reports_db_failure(local, monkeypatch):
+    async def boom():
+        raise RuntimeError("db down")
+    monkeypatch.setattr(server, "get_db", boom)
+    r = local.get("/api/health")
+    assert r.status_code == 503 and r.json()["db"]["ok"] is False
+
+
+@pytest.mark.parametrize("path", ["/api/trading/toggle", "/api/trading/close-all", "/api/trading/close/pos_x"])
+def test_mutating_endpoints_local_only_without_key(path, local, remote):
+    assert remote.post(path).status_code == 403
+    assert local.post(path).status_code in (200, 404)
+
+
+def test_toggle_flips_trading(local, env):
+    mgr, _ = env
+    before = mgr.trading_enabled
+    assert local.post("/api/trading/toggle").json() == {"trading_enabled": (not before)}
+
+
+def test_close_unknown_position_404(local):
+    assert local.post("/api/trading/close/nope").status_code == 404
+
+
+def test_close_all_reports_total_pnl(local):
+    assert local.post("/api/trading/close-all").json() == {"closed": True, "total_pnl": 0.0}
+
+
+def test_api_key_required_when_configured(env, monkeypatch):
+    monkeypatch.setenv("SQUAWK_API_KEY", "s3cret")
+    # Even a remote client may mutate with the right key; local without it may not.
+    remote = TestClient(server.app, client=("203.0.113.9", 1))
+    local = TestClient(server.app, client=("127.0.0.1", 1))
+    assert remote.post("/api/trading/toggle").status_code == 401
+    assert remote.post("/api/trading/toggle", headers={"X-API-Key": "wrong"}).status_code == 401
+    assert local.post("/api/trading/toggle").status_code == 401
+    assert remote.post("/api/trading/toggle", headers={"X-API-Key": "s3cret"}).status_code == 200
+    # reads stay open
+    assert remote.get("/api/stats").status_code == 200
+
+
+def test_cors_locked_to_configured_origins(local):
+    ok = local.get("/api/stats", headers={"Origin": "http://localhost:8000"})
+    assert ok.headers.get("access-control-allow-origin") == "http://localhost:8000"
+    bad = local.get("/api/stats", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in bad.headers
+
+
+def test_websocket_init_and_ping(local):
+    server.recent_headlines.clear()
+    server.recent_headlines.appendleft({"id": "1", "title": "Fed holds", "source": "WEB/RSS"})
+    with local.websocket_connect("/ws") as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "init" and msg["headlines"][0]["id"] == "1"
+        assert ws.receive_json()["type"] == "stats"
+        ws.send_text("ping")
+        # trading_status may precede the pong
+        seen = [ws.receive_json()["type"] for _ in range(2)]
+        assert "pong" in seen
+    server.recent_headlines.clear()
+
+
+async def test_shutdown_cancels_background_tasks(env, monkeypatch):
+    async def forever():
+        await asyncio.sleep(3600)
+
+    t1 = server._spawn(forever(), "t1")
+    t2 = server._spawn(forever(), "t2")
+    await asyncio.sleep(0)
+    await server._shutdown()
+    assert t1.cancelled() and t2.cancelled()
+    assert server._tasks == []
+
+
+def test_on_event_not_used():
+    import inspect
+    assert "on_event" not in inspect.getsource(server)
