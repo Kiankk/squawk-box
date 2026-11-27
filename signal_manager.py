@@ -90,6 +90,10 @@ class SignalManager:
         self._day_start_equity: float = (
             cfg.PAPER_STARTING_EQUITY if starting_equity is None else starting_equity
         )
+        # True once the day's starting equity comes from a verified source (caller-supplied, DB or exchange).
+        # The paper default is only a placeholder and is never persisted as a baseline.
+        self._baseline_known: bool = starting_equity is not None
+        self._state_loaded: bool = False
         self._last_equity: Optional[float] = None
         self._open_position_count: int = 0
         self._open_instruments: set = set()       # Instruments currently in a position
@@ -153,6 +157,7 @@ class SignalManager:
             self._current_date = today
             if self._last_equity is not None:
                 self._day_start_equity = self._last_equity
+                self._baseline_known = True
 
     async def load_state(self, equity: Optional[float] = None):
         """
@@ -160,6 +165,7 @@ class SignalManager:
         breaker survives restarts. Rows from earlier UTC days are ignored.
         """
         self._current_date = utc_today(self._clock())
+        self._state_loaded = True
         if equity is not None:
             self._last_equity = equity
         try:
@@ -173,12 +179,30 @@ class SignalManager:
             self._daily_trade_count = int(row["trade_count"] or 0)
             if row.get("start_equity"):
                 self._day_start_equity = float(row["start_equity"])
+                self._baseline_known = True
+            elif equity is not None:
+                self._day_start_equity = equity
+                self._baseline_known = True
             logger.info(
                 f"Restored risk state for {self._current_date}: "
                 f"pnl=${self._daily_pnl:,.2f} trades={self._daily_trade_count}"
             )
         elif equity is not None:
             self._day_start_equity = equity
+            self._baseline_known = True
+            await self.flush()
+
+    async def ensure_baseline(self, equity: float):
+        """
+        Adopt `equity` as the day's starting equity if none was verified yet (e.g. the exchange balance was
+        unreachable at startup). A no-op once a baseline exists, so it can never overwrite a persisted one.
+        """
+        if self._baseline_known or equity is None or equity <= 0:
+            return
+        self._day_start_equity = float(equity)
+        self._baseline_known = True
+        self._last_equity = equity
+        if self._state_loaded:
             await self.flush()
 
     def note_equity(self, equity: float):
@@ -195,7 +219,8 @@ class SignalManager:
             self._reset_daily()
             db = await get_db()
             await db.save_risk_state(
-                self._current_date, self._daily_pnl, self._daily_trade_count, self._day_start_equity
+                self._current_date, self._daily_pnl, self._daily_trade_count,
+                self._day_start_equity if self._baseline_known else None,
             )
         except Exception as e:
             logger.error(f"Could not persist risk state: {e}")

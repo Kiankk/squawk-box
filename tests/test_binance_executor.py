@@ -542,3 +542,94 @@ async def test_cancel_failures_are_logged_at_warning(env, caplog):
     with caplog.at_level(logging.WARNING):
         await ex._cancel_quiet(pos.symbol, "whatever")
     assert any(r.levelno >= logging.WARNING and "boom" in r.getMessage() for r in caplog.records)
+
+
+# ═══ entries refused until the startup sync has succeeded ═════════
+
+async def test_entries_refused_when_balance_unverified_but_exits_allowed(env):
+    ex, fake = make(env)
+    pos = await ex.execute_signal(tsig())                                      # normal entry while healthy
+    assert pos is not None
+    ex._ready = False
+    ex._balance_ok = False
+    fake.fail["fetch_balance"] = RuntimeError("down")
+    n_created = len(fake.created)
+    assert await ex.execute_signal(tsig("SHORT", "ETH")) is None               # no new entry
+    assert len(fake.created) == n_created and not ex.balance_verified
+    assert await ex.close_position(pos.id, "MANUAL") is not None               # exit still works
+
+
+async def test_entry_refused_when_reconcile_fails_then_allowed_after_retry(env):
+    ex, fake = make(env)
+    fake.fail["fetch_positions"] = RuntimeError("down")
+    assert await ex.execute_signal(tsig()) is None
+    assert fake.created == [] and not ex._ready
+    fake.fail.clear()
+    ex._last_init_attempt = float("-inf")
+    await ex.maintain()                                                        # periodic retry
+    assert ex._ready
+    assert await ex.execute_signal(tsig()) is not None
+
+
+async def test_maintain_retries_are_throttled(env):
+    ex, fake = make(env)
+    fake.fail["fetch_balance"] = RuntimeError("down")
+    await ex.maintain()
+    fake.fail.clear()
+    await ex.maintain()                                                        # too soon: still not ready
+    assert not ex._ready
+    ex._last_init_attempt = float("-inf")
+    await ex.maintain()
+    assert ex._ready
+
+
+async def test_failed_balance_leaves_executor_unverified_and_baseline_unset(env):
+    db, mgr = env
+    ex, fake = make(env)
+    fake.fail["fetch_balance"] = RuntimeError("down")
+    await ex.initialize()
+    assert not ex.balance_verified and not ex._ready
+    assert mgr._baseline_known is False
+    fake.fail.clear()
+    ex._last_init_attempt = float("-inf")
+    await ex.maintain()
+    assert ex.balance_verified and mgr._baseline_known and mgr._day_start_equity == 1000.0
+
+
+async def test_retried_reconcile_does_not_double_adopt(env):
+    db, mgr = env
+    ex, fake = make(env)
+    fake.preset_positions = [{"symbol": "BTC/USDT:USDT", "contracts": 0.5, "side": "long", "entryPrice": 100.0}]
+    await ex.initialize()
+    await ex.reconcile()
+    assert len(ex.positions) == 1
+
+
+async def test_unverified_start_equity_is_not_persisted():
+    from signal_manager import SignalManager as SM
+    saved = []
+
+    class DB:
+        async def get_risk_state(self, day):
+            return None
+
+        async def save_risk_state(self, day, pnl, n, start):
+            saved.append(start)
+
+    import signal_manager as smm
+    orig = smm.get_db
+
+    async def _db():
+        return DB()
+    smm.get_db = _db
+    try:
+        m = SM()
+        await m.load_state(None)                       # balance unverified: nothing recorded
+        await m.flush()
+        assert saved == [None]
+        await m.ensure_baseline(2500.0)
+        assert saved[-1] == 2500.0
+        await m.ensure_baseline(9999.0)                # never overwrites an established baseline
+        assert m._day_start_equity == 2500.0
+    finally:
+        smm.get_db = orig

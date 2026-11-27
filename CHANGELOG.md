@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
 - **Dedup polarity.** Headlines are no longer merged when they differ by a negation ("no rate cut" vs "rate cut"), an
   antonym verb ("raises"/"cuts", "agrees"/"rejects", "lifts"/"raises"), or opposite keyword sentiment; the difflib
   fallback now needs at least 0.5 token Jaccard overlap.
+- **Startup sync.** `BinanceExecutor` refuses new entries until balance and reconcile have both succeeded (exits stay
+  allowed) and retries the sync periodically; the starting-equity baseline is never persisted from an unverified balance.
 
 ## [2.2.0]
 

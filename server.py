@@ -645,7 +645,13 @@ async def _startup():
     _executor.on_trade_event(_trade_event_callback)
     if hasattr(_executor, "initialize"):
         await _executor.initialize()                     # exchange executors: balance + position reconciliation
-    await _signal_manager.load_state(_executor.equity)   # restore daily P&L / trade count
+    # Never record a starting-equity baseline from an unverified balance (e.g. exchange unreachable at boot);
+    # the executor supplies it via ensure_baseline() once its startup sync succeeds.
+    balance_ok = getattr(_executor, "balance_verified", True)
+    if not balance_ok:
+        logger.error("Exchange balance unverified at startup: not recording a starting-equity baseline; "
+                     "new entries are refused until the exchange sync succeeds")
+    await _signal_manager.load_state(_executor.equity if balance_ok else None)   # restore daily P&L / trades
 
     mode = {"PAPER": "📝 PAPER", "TESTNET": "🧪 TESTNET"}.get(_executor.mode, "🔴 LIVE")
     logger.info(f"✓ Trading Engine: {mode} mode | Max positions: {cfg.MAX_OPEN_POSITIONS}")

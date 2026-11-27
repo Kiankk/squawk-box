@@ -11,6 +11,7 @@ which one is active.
 """
 
 import asyncio
+import time
 import uuid
 import logging
 from abc import ABC, abstractmethod
@@ -132,6 +133,15 @@ class BaseExecutor(ABC):
         self.equity: float = self.starting_equity
         self.realized_pnl: float = 0.0
         self._trade_callbacks = []
+
+    @property
+    def balance_verified(self) -> bool:
+        """False while `equity` is a placeholder rather than a balance read from the venue."""
+        return True
+
+    async def maintain(self):
+        """Periodic housekeeping hook called by the price monitor (e.g. retry a failed exchange sync)."""
+        return None
 
     @property
     def mode(self) -> str:
@@ -426,6 +436,7 @@ async def price_monitor_loop(executor: BaseExecutor):
     logger.info("Price monitor started — checking positions every 5s")
     while True:
         try:
+            await executor.maintain()
             if executor.positions:
                 await executor.update_prices()
 
@@ -527,6 +538,9 @@ class BinanceExecutor(BaseExecutor):
         if not self.live:
             self.exchange.set_sandbox_mode(True)
         self._ready = False
+        self._balance_ok = False
+        self._last_init_attempt = float("-inf")
+        self._init_retry_sec = 15.0
         self._markets_loaded = False
         self._orders: Dict[str, Dict[str, Optional[str]]] = {}   # position id -> {"sl": id, "tp": id}
         self._entry_fees: Dict[str, float] = {}
@@ -633,21 +647,39 @@ class BinanceExecutor(BaseExecutor):
 
     # ─── startup reconciliation ───────────────────────────────
 
-    async def initialize(self):
-        """Load markets, pull balance, adopt exchange positions, close stale DB rows. Never raises."""
+    @property
+    def balance_verified(self) -> bool:
+        return self._balance_ok
+
+    async def maintain(self):
+        """While the startup sync has not succeeded, retry it periodically (entries stay refused until then)."""
         if self._ready:
             return
+        now = time.monotonic()
+        if now - self._last_init_attempt >= self._init_retry_sec:
+            await self.initialize()
+
+    async def initialize(self):
+        """Load markets, pull balance, adopt exchange positions, close stale DB rows. Never raises.
+        The executor is only `ready` (and only then accepts new entries) once balance AND reconcile succeeded."""
+        if self._ready:
+            return
+        self._last_init_attempt = time.monotonic()
         try:
             await self._ensure_markets()
-            await self._refresh_equity(initial=True)
+            if not await self._refresh_equity(initial=not self._balance_ok):
+                raise RuntimeError("balance could not be fetched")
+            self._balance_ok = True
             await self.reconcile()
             self._ready = True
+            await get_signal_manager().ensure_baseline(self.equity)
             logger.info(f"✓ Binance executor ready ({self.mode}) - equity ${self.equity:,.2f}, "
                         f"{len(self.positions)} open position(s)")
         except Exception as e:
             logger.error(f"Binance initialisation failed ({type(e).__name__}: {e}); will retry on next use")
 
-    async def _refresh_equity(self, initial: bool = False):
+    async def _refresh_equity(self, initial: bool = False) -> bool:
+        """Read the USDT balance. Returns True only when a real balance was obtained."""
         try:
             bal = await self.exchange.fetch_balance()
             total = _num(((bal or {}).get('total') or {}).get('USDT'), default=-1.0)
@@ -655,8 +687,11 @@ class BinanceExecutor(BaseExecutor):
                 if initial:
                     self.starting_equity = total
                 self.equity = total
+                return True
+            logger.warning("Binance balance response had no USDT total")
         except Exception as e:
             logger.warning(f"Could not fetch Binance balance: {type(e).__name__}: {e}")
+        return False
 
     async def reconcile(self):
         """Make in-memory state match the exchange (positions, protective stops) and the trades table."""
@@ -683,6 +718,10 @@ class BinanceExecutor(BaseExecutor):
             row = next((t for t in db_open if t.get('instrument') == inst and t.get('direction') == direction), None)
             if row:
                 seen_ids.add(row['id'])
+            known = next((q for q in self.positions.values() if q.instrument == inst and q.direction == direction), None)
+            if known:                                          # a retried reconcile: already adopted
+                seen_ids.add(known.id)
+                continue
             pid = row['id'] if row else f"bn_adopt_{inst}_{uuid.uuid4().hex[:6]}"
             inst_cfg = cfg.INSTRUMENT_CONFIG.get(inst, {})
             sl_pct = inst_cfg.get('stop_loss_pct', cfg.DEFAULT_STOP_LOSS_PCT)
@@ -753,6 +792,10 @@ class BinanceExecutor(BaseExecutor):
         try:
             if not self._ready:
                 await self.initialize()
+            if not self._ready:
+                logger.error(f"Binance: startup sync (balance/positions) has not succeeded - refusing new "
+                             f"entry for {signal.instrument}; exits remain allowed")
+                return None
             symbol = self._symbol_for(signal.instrument)
             if symbol is None:
                 logger.warning(f"Binance: {signal.instrument} is not tradable on Binance futures - signal skipped")
