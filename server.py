@@ -6,14 +6,18 @@ and LLM-powered automated trading engine.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import logging
+import secrets
+import time
 from datetime import datetime
 from collections import deque
-from typing import Set
+from typing import List, Optional, Set
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from dotenv import load_dotenv
@@ -47,7 +51,67 @@ logger = logging.getLogger("squawkbox")
 #  FastAPI App
 # ═══════════════════════════════════════════════════════════════
 
-app = FastAPI(title="Squawk Box", version="2.0.0")
+VERSION = "2.1.0"
+
+# Background tasks started by the lifespan handler (cancelled on shutdown)
+_tasks: List[asyncio.Task] = []
+_started_monotonic: Optional[float] = None
+
+
+def _spawn(coro, name: str) -> asyncio.Task:
+    task = asyncio.create_task(coro, name=name)
+    _tasks.append(task)
+    return task
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Start every engine on boot; cancel background tasks and close resources on shutdown."""
+    await _startup()
+    try:
+        yield
+    finally:
+        await _shutdown()
+
+
+app = FastAPI(title="Squawk Box", version=VERSION, lifespan=lifespan)
+
+
+# ─── CORS: locked to configured origins (default: the local dashboard) ───
+def _cors_origins() -> List[str]:
+    raw = os.getenv("SQUAWK_CORS_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000")
+    return [o.strip() for o in raw.split(",") if o.strip()]
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins(),
+    allow_methods=["GET", "POST"],
+    allow_headers=["X-API-Key", "Content-Type"],
+)
+
+
+# ─── Auth for mutating endpoints ────────────────────────────────
+LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+async def require_write_access(request: Request, x_api_key: Optional[str] = Header(default=None)):
+    """
+    Guard for endpoints that change trading state.
+    SQUAWK_API_KEY set   -> request must carry a matching X-API-Key header.
+    SQUAWK_API_KEY unset -> only requests from localhost are allowed.
+    """
+    configured = os.getenv("SQUAWK_API_KEY", "").strip()
+    if configured:
+        if not x_api_key or not secrets.compare_digest(x_api_key, configured):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+        return
+    host = request.client.host if request.client else ""
+    if host not in LOCAL_HOSTS:
+        raise HTTPException(
+            status_code=403,
+            detail="Set SQUAWK_API_KEY to use this endpoint from a non-local address",
+        )
 
 # ─── State ──────────────────────────────────────────────────────
 recent_headlines: deque = deque(maxlen=200)
@@ -98,6 +162,59 @@ async def get_stats():
 async def get_sources():
     """Return the source registry with per-source health."""
     return JSONResponse(sources_snapshot())
+
+
+@app.get("/api/health")
+async def health():
+    """Liveness / readiness: uptime, ingesters, Ollama, database and executor state."""
+    snapshot = sources_snapshot()
+    enabled = [x for x in snapshot if x.get("enabled")]
+    statuses = [x["health"]["status"] for x in enabled if x.get("health")]
+    ingesters = {
+        "sources_enabled": len(enabled),
+        "sources_ok": statuses.count("ok"),
+        "sources_degraded": statuses.count("degraded"),
+        "sources_down": statuses.count("down"),
+        "sources_pending": statuses.count("pending"),
+        "telegram": any(x["id"] == "telegram" for x in snapshot),
+        "tasks_running": sum(1 for t in _tasks if not t.done()),
+    }
+
+    ollama_ok = False
+    try:
+        llm = await get_llm_engine()
+        await llm.check_health()
+        ollama_ok = llm.is_healthy
+    except Exception as e:
+        logger.debug(f"Health: LLM check failed: {e}")
+
+    db_ok = False
+    try:
+        db = await get_db()
+        cursor = await db._db.execute("SELECT 1")
+        await cursor.fetchone()
+        db_ok = True
+    except Exception as e:
+        logger.debug(f"Health: DB check failed: {e}")
+
+    uptime = round(time.monotonic() - _started_monotonic, 1) if _started_monotonic else 0.0
+    status = "ok" if (db_ok and ollama_ok and ingesters["sources_ok"] > 0) else "degraded"
+    body = {
+        "status": status,
+        "version": VERSION,
+        "uptime_sec": uptime,
+        "ingesters": ingesters,
+        "ollama": {"reachable": ollama_ok, "url": cfg.OLLAMA_BASE_URL, "model": cfg.OLLAMA_MODEL},
+        "db": {"ok": db_ok},
+        "executor": {
+            "mode": "PAPER" if cfg.PAPER_MODE else "LIVE",
+            "type": cfg.EXECUTOR_TYPE,
+            "ready": _executor is not None,
+        },
+        "trading_enabled": _signal_manager.trading_enabled if _signal_manager else False,
+        "websocket_clients": len(connected_clients),
+    }
+    return JSONResponse(body, status_code=200 if db_ok else 503)
 
 
 @app.get("/api/prices")
@@ -168,7 +285,7 @@ async def get_performance():
     })
 
 
-@app.post("/api/trading/toggle")
+@app.post("/api/trading/toggle", dependencies=[Depends(require_write_access)])
 async def toggle_trading():
     """Enable/disable auto-trading."""
     global _signal_manager
@@ -185,7 +302,7 @@ async def toggle_trading():
     return JSONResponse({"error": "Signal manager not initialized"}, status_code=500)
 
 
-@app.post("/api/trading/close-all")
+@app.post("/api/trading/close-all", dependencies=[Depends(require_write_access)])
 async def close_all_positions():
     """Emergency close all positions."""
     global _executor
@@ -195,7 +312,7 @@ async def close_all_positions():
     return JSONResponse({"error": "Executor not initialized"}, status_code=500)
 
 
-@app.post("/api/trading/close/{position_id}")
+@app.post("/api/trading/close/{position_id}", dependencies=[Depends(require_write_access)])
 async def close_position(position_id: str):
     """Close a specific position."""
     global _executor
@@ -455,10 +572,10 @@ async def _trade_event_callback(event_type: str, data: dict):
 #  Startup — Launch All Engines
 # ═══════════════════════════════════════════════════════════════
 
-@app.on_event("startup")
-async def startup():
-    global _executor, _signal_manager
+async def _startup():
+    global _executor, _signal_manager, _started_monotonic
 
+    _started_monotonic = time.monotonic()
     stats["boot_time"] = datetime.now().isoformat()
 
     logger.info("═" * 60)
@@ -484,20 +601,20 @@ async def startup():
     logger.info(f"✓ LLM Engine ({cfg.OLLAMA_MODEL}): {llm_status}")
 
     # ─── Launch Core Tasks ───────────────────────────────────
-    asyncio.create_task(dispatcher())                              # Headlines → UI
-    asyncio.create_task(confirmation_dispatcher())                 # Cross-source confirmations → UI
-    asyncio.create_task(rss_ingester(analyze_headline_ex))            # All registry sources
+    _spawn(dispatcher(), 'dispatcher')                              # Headlines → UI
+    _spawn(confirmation_dispatcher(), 'confirmation_dispatcher')                 # Cross-source confirmations → UI
+    _spawn(rss_ingester(analyze_headline_ex), 'rss_ingester')            # All registry sources
 
     # ─── Initialize Live Price Feed ──────────────────────────
     from price_feed import get_price_feed
     price_feed = await get_price_feed()
-    asyncio.create_task(price_feed.run_refresh_loop())             # Background price refresh
+    _spawn(price_feed.run_refresh_loop(), 'price_feed')             # Background price refresh
     logger.info(f"✓ Live Price Feed: {price_feed.get_status()['live_count']}/{price_feed.get_status()['total_instruments']} instruments online")
 
     # ─── Launch Trading Tasks ────────────────────────────────
-    asyncio.create_task(trading_dispatcher())                      # Headlines → LLM → Signals
-    asyncio.create_task(execution_loop(_executor))                 # Signals → Trades
-    asyncio.create_task(price_monitor_loop(_executor))             # SL/TP monitoring
+    _spawn(trading_dispatcher(), 'trading_dispatcher')                      # Headlines → LLM → Signals
+    _spawn(execution_loop(_executor), 'execution_loop')                 # Signals → Trades
+    _spawn(price_monitor_loop(_executor), 'price_monitor')             # SL/TP monitoring
 
     # ─── Optional: Telegram ──────────────────────────────────
     api_id = (os.getenv('TG_API_ID') or '').strip()
@@ -505,8 +622,9 @@ async def startup():
     if api_id and api_hash:
         try:
             from ingestion import telegram_ingester
-            asyncio.create_task(
-                telegram_ingester(headline_queue, analyze_headline_ex, int(api_id), api_hash)
+            _spawn(
+                telegram_ingester(headline_queue, analyze_headline_ex, int(api_id), api_hash),
+                'telegram_ingester',
             )
             logger.info("Telegram Ingester: ENABLED (skips itself if no authorized session)")
         except Exception as e:
@@ -522,6 +640,52 @@ async def startup():
 
 
 # ═══════════════════════════════════════════════════════════════
+#  Shutdown — cancel tasks, close resources
+# ═══════════════════════════════════════════════════════════════
+
+async def _shutdown():
+    """Graceful shutdown: cancel background tasks, then close clients and connections."""
+    logger.info("Shutting down - cancelling background tasks")
+    tasks = list(_tasks)
+    _tasks.clear()
+    for t in tasks:
+        t.cancel()
+    if tasks:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for t, r in zip(tasks, results):
+            if isinstance(r, Exception) and not isinstance(r, asyncio.CancelledError):
+                logger.warning(f"Task {t.get_name()} ended with error: {r}")
+
+    for ws in list(connected_clients):
+        with contextlib.suppress(Exception):
+            await ws.close()
+    connected_clients.clear()
+
+    async def _safe(name, coro):
+        try:
+            await coro
+        except Exception as e:
+            logger.warning(f"Shutdown: {name} failed: {e}")
+
+    import llm_engine
+    import price_feed
+    import database
+    if llm_engine._engine_instance:
+        await _safe("llm", llm_engine._engine_instance.stop())
+    if price_feed._feed_instance:
+        await _safe("price_feed", price_feed._feed_instance.stop())
+    if _executor is not None and hasattr(_executor, "cleanup"):
+        await _safe("executor", _executor.cleanup())
+    if database._db_instance:
+        await _safe("database", database._db_instance.close())
+    # Reset singletons so a later lifespan (e.g. a reload or test) starts clean
+    llm_engine._engine_instance = None
+    price_feed._feed_instance = None
+    database._db_instance = None
+    logger.info("Shutdown complete")
+
+
+# ═══════════════════════════════════════════════════════════════
 #  Entry Point
 # ═══════════════════════════════════════════════════════════════
 
@@ -529,7 +693,7 @@ if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
         "server:app",
-        host="0.0.0.0",
-        port=8000,
+        host=os.getenv("SQUAWK_HOST", "127.0.0.1"),
+        port=int(os.getenv("SQUAWK_PORT", "8000")),
         log_level="info"
     )

@@ -66,7 +66,7 @@ def _build_sources() -> List[Source]:
     return [
         # ─── Fast curated squawk ──────────────────────────────
         Source("finjuice", "FinancialJuice", "https://www.financialjuice.com/feed.ashx?xy=rss",
-               poll_interval=3, reliability=0.80, group="FIN_JUICE", category_hint="BREAKING",
+               poll_interval=5, reliability=0.80, group="FIN_JUICE", category_hint="BREAKING",
                passthrough_priority=2, strip_prefixes=("FinancialJuice: ",)),
         Source("investinglive", "investingLive (ForexLive)", "https://investinglive.com/feed",
                poll_interval=15, reliability=0.80, category_hint="MARKET_FLOW"),

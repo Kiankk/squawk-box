@@ -142,6 +142,7 @@ class SourceHealth:
     consecutive_failures: int = 0
     total_failures: int = 0
     next_poll_in: float = 0.0            # seconds until next poll
+    retry_after: float = 0.0             # server-requested minimum delay (429/503)
     # conditional-GET validators (not exposed)
     etag: Optional[str] = field(default=None, repr=False)
     last_modified: Optional[str] = field(default=None, repr=False)
@@ -232,6 +233,7 @@ class FetchResult:
     body: Optional[bytes] = None
     not_modified: bool = False
     error: Optional[str] = None
+    retry_after: Optional[float] = None   # seconds, from a Retry-After header
 
 
 _WS = re.compile(r"\s+")
@@ -284,6 +286,16 @@ def _ssl_context():
         return None  # fall back to the platform default
 
 
+def _parse_retry_after(value: Optional[str]) -> Optional[float]:
+    """Retry-After in delta-seconds form (HTTP-date form is ignored). Capped at 1 hour."""
+    if not value:
+        return None
+    try:
+        return max(0.0, min(3600.0, float(value.strip())))
+    except ValueError:
+        return None
+
+
 async def fetch_feed(session: aiohttp.ClientSession, src: Source, health: SourceHealth) -> FetchResult:
     """GET a feed with conditional headers. Never raises (except cancellation)."""
     headers = {
@@ -300,7 +312,8 @@ async def fetch_feed(session: aiohttp.ClientSession, src: Source, health: Source
             if resp.status == 304:
                 return FetchResult(304, not_modified=True)
             if resp.status != 200:
-                return FetchResult(resp.status, error=f"HTTP {resp.status}")
+                return FetchResult(resp.status, error=f"HTTP {resp.status}",
+                                   retry_after=_parse_retry_after(resp.headers.get("Retry-After")))
             body = await resp.read()
             health.etag = resp.headers.get("ETag") or None
             health.last_modified = resp.headers.get("Last-Modified") or None
@@ -428,8 +441,10 @@ async def poll_source_once(session: aiohttp.ClientSession, src: Source, analyze_
         health.record_ok(304)
         return health
     if result.error or result.body is None:
+        health.retry_after = result.retry_after or 0.0
         health.record_failure(result.error or "empty response", result.status)
         return health
+    health.retry_after = 0.0
 
     try:
         items, parse_failed = parse_feed(result.body)
@@ -462,7 +477,7 @@ async def _source_loop(session: aiohttp.ClientSession, src: Source, analyze_fn: 
         if health.consecutive_failures == 0:
             first_poll = False
         delay = compute_backoff(src.poll_interval, health.consecutive_failures)
-        delay *= random.uniform(0.9, 1.1)
+        delay = max(delay * random.uniform(0.9, 1.1), health.retry_after)
         health.next_poll_in = round(delay, 1)
         if health.consecutive_failures:
             logger.warning(

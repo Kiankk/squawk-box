@@ -373,9 +373,8 @@ class PaperExecutor(BaseExecutor):
             })
 
     async def cleanup(self):
-        """Clean up resources."""
-        if self._session:
-            await self._session.close()
+        """Clean up resources (the paper executor owns no sessions of its own)."""
+        return None
 
 
 # ═══════════════════════════════════════════════════════════════

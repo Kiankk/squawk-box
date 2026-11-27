@@ -38,6 +38,12 @@
                     <span class="conn-dot"></span>
                     <span class="conn-text">CONNECTING</span>
                 </span>
+                <span class="src-health-wrap">
+                    <button id="src-health-btn" class="src-health-btn" title="Source health">
+                        <span id="src-health-text">SOURCES -</span>
+                    </button>
+                    <div id="src-health-panel" class="src-health-panel hidden"></div>
+                </span>
             </div>
             <div class="topbar-center">
                 <span id="clock" class="clock">--:--:--</span>
@@ -104,6 +110,21 @@
                 </button>
                 <button class="filter-chip active" data-filter-type="category" data-value="SEC_FILING">
                     <span class="chip-dot" style="background:#f59e0b"></span>SEC FILING
+                </button>
+                <button class="filter-chip active" data-filter-type="category" data-value="CRYPTO">
+                    <span class="chip-dot" style="background:#fbbf24"></span>CRYPTO
+                </button>
+                <button class="filter-chip active" data-filter-type="category" data-value="CENTRAL_BANKS">
+                    <span class="chip-dot" style="background:#38bdf8"></span>CENTRAL BANKS
+                </button>
+                <button class="filter-chip active" data-filter-type="category" data-value="TECH_AI">
+                    <span class="chip-dot" style="background:#c084fc"></span>TECH / AI
+                </button>
+                <button class="filter-chip active" data-filter-type="category" data-value="BANKING_CRISIS">
+                    <span class="chip-dot" style="background:#fb7185"></span>BANKING
+                </button>
+                <button class="filter-chip active" data-filter-type="category" data-value="ELECTION">
+                    <span class="chip-dot" style="background:#94a3b8"></span>ELECTION
                 </button>
                 <button class="filter-chip active" data-filter-type="category" data-value="BREAKING">
                     <span class="chip-dot" style="background:#22c55e"></span>BREAKING

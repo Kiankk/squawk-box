@@ -151,7 +151,9 @@ class LLMEngine:
     async def _health_check(self):
         """Verify Ollama is running and the model is available."""
         try:
-            async with self._session.get(f"{cfg.OLLAMA_BASE_URL}/api/tags") as resp:
+            async with self._session.get(
+                f"{cfg.OLLAMA_BASE_URL}/api/tags", timeout=aiohttp.ClientTimeout(total=3)
+            ) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     models = [m.get('name', '') for m in data.get('models', [])]
@@ -173,6 +175,15 @@ class LLMEngine:
         except Exception as e:
             logger.error(f"Cannot reach Ollama at {cfg.OLLAMA_BASE_URL}: {e}")
             self._healthy = False
+
+    async def check_health(self) -> bool:
+        """Re-probe Ollama (3s timeout) and return whether the model is available."""
+        if self._session is None:
+            self._session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=cfg.OLLAMA_TIMEOUT)
+            )
+        await self._health_check()
+        return self._healthy
 
     @property
     def is_healthy(self) -> bool:

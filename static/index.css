@@ -1129,3 +1129,62 @@ html, body {
 
     .topbar-center { display: none; }
 }
+
+
+/* ═══ Added categories ═══ */
+.cat-CRYPTO         { background: rgba(251,191,36,0.12); color: #fbbf24; }
+.cat-CENTRAL_BANKS  { background: rgba(56,189,248,0.12); color: #38bdf8; }
+.cat-TECH_AI        { background: rgba(192,132,252,0.12); color: #c084fc; }
+.cat-BANKING_CRISIS { background: rgba(251,113,133,0.15); color: #fb7185; }
+.cat-ELECTION       { background: rgba(148,163,184,0.12); color: #94a3b8; }
+
+/* ═══ Cross-source confirmation badge ═══ */
+.hl-conf {
+    margin-left: 8px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    background: rgba(16,185,129,0.15);
+    color: var(--accent-emerald);
+    border: 1px solid rgba(16,185,129,0.3);
+    white-space: nowrap;
+}
+
+/* ═══ Source health badge + panel ═══ */
+.src-health-wrap { position: relative; margin-left: 10px; }
+.src-health-btn {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid rgba(148,163,184,0.3);
+    color: #94a3b8;
+}
+.src-health-btn.good { color: var(--accent-emerald); border-color: rgba(16,185,129,0.4); }
+.src-health-btn.warn { color: var(--accent-amber);   border-color: rgba(245,158,11,0.4); }
+.src-health-btn.bad  { color: var(--accent-red);     border-color: rgba(239,68,68,0.4); }
+.src-health-panel {
+    position: absolute;
+    top: 28px;
+    left: 0;
+    z-index: 50;
+    width: 520px;
+    max-height: 60vh;
+    overflow-y: auto;
+    padding: 8px;
+    border-radius: 6px;
+    background: #0b0f17;
+    border: 1px solid rgba(148,163,184,0.25);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+}
+.src-health-panel.hidden { display: none; }
+.src-row { display: flex; align-items: center; gap: 8px; padding: 3px 4px; font-size: 11px; }
+.src-name { flex: 0 0 210px; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src-meta { color: #64748b; font-family: 'JetBrains Mono', monospace; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src-dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; flex: 0 0 7px; }
+.src-dot.ok { background: var(--accent-emerald); }
+.src-dot.degraded { background: var(--accent-amber); }
+.src-dot.down { background: var(--accent-red); }

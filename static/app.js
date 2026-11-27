@@ -16,7 +16,8 @@ const state = {
     maxReconnectDelay: 30000,
     filters: {
         sources: new Set(['FIN_JUICE', 'WEB/RSS', 'TELEGRAM', 'SEC_EDGAR']),
-        categories: new Set(['FED_SPEAK', 'MACRO_DATA', 'TRUMP_POLICY', 'GEO_RISK', 'COMMODITIES', 'MARKET_FLOW', 'EARNINGS', 'SEC_FILING', 'BREAKING'])
+        categories: new Set(['FED_SPEAK', 'MACRO_DATA', 'TRUMP_POLICY', 'GEO_RISK', 'COMMODITIES', 'MARKET_FLOW', 'EARNINGS', 'SEC_FILING', 'BREAKING',
+                             'CRYPTO', 'CENTRAL_BANKS', 'TECH_AI', 'BANKING_CRISIS', 'ELECTION'])
     },
     stats: {
         'FIN_JUICE': 0,
@@ -43,6 +44,9 @@ const dom = {
     emptyState:    document.getElementById('empty-state'),
     audioToggle:   document.getElementById('audio-toggle'),
     clearBtn:      document.getElementById('clear-btn'),
+    srcHealthBtn:  document.getElementById('src-health-btn'),
+    srcHealthText: document.getElementById('src-health-text'),
+    srcHealthPanel: document.getElementById('src-health-panel'),
     // Stats
     statFinjuice:  document.getElementById('stat-finjuice'),
     statRss:       document.getElementById('stat-rss'),
@@ -90,6 +94,8 @@ dom.gateBtn.addEventListener('click', () => {
         connectWebSocket();
         startClock();
         fetchTradingStatus();
+        fetchSourceHealth();
+        setInterval(fetchSourceHealth, 30000);
     }, 400);
 });
 
@@ -229,6 +235,10 @@ function handleMessage(msg) {
             updateTradingToggle(msg.data.enabled);
             break;
 
+        case 'headline_update':
+            applyHeadlineUpdate(msg.data);
+            break;
+
         case 'pong':
             break;
 
@@ -278,6 +288,10 @@ function addHeadline(data, isNew) {
     el.dataset.source = data.source;
     el.dataset.category = data.category;
     el.dataset.id = data.id;
+    if (data.source_label) {
+        const rel = typeof data.reliability === 'number' ? ` (reliability ${(data.reliability * 100).toFixed(0)}%)` : '';
+        el.title = `${data.source_label}${rel}`;
+    }
 
     if (!visible) el.style.display = 'none';
     if (isNew) el.classList.add('headline-flash');
@@ -292,6 +306,7 @@ function addHeadline(data, isNew) {
         <span class="hl-category cat-${data.category}">${escapeHtml(data.category)}</span>
         <span class="hl-sentiment sent-${data.sentiment}">${getSentimentIcon(data.sentiment)}</span>
         <span class="hl-title">${titleContent}</span>
+        ${confirmationBadge(data.confirmations, data.confirmation_sources)}
         ${data.audio_url ? `<span class="hl-audio" data-audio="${escapeHtml(data.audio_url)}" title="Play audio">🔊</span>` : ''}
     `;
 
@@ -314,6 +329,25 @@ function addHeadline(data, isNew) {
 
     if (isNew && data.audio_url && state.audioEnabled && visible) {
         enqueueAudio(data.audio_url);
+    }
+}
+
+function confirmationBadge(count, sources) {
+    if (!count || count < 2) return '';
+    const tip = (sources || []).join(', ');
+    return `<span class="hl-conf" title="Confirmed by: ${escapeHtml(tip)}">&times;${count}</span>`;
+}
+
+function applyHeadlineUpdate(data) {
+    if (!data || !data.id) return;
+    const el = document.querySelector(`.headline[data-id="${data.id}"]`);
+    if (!el) return;
+    const old = el.querySelector('.hl-conf');
+    if (old) old.remove();
+    const html = confirmationBadge(data.confirmations, data.confirmation_sources);
+    if (html) el.querySelector('.hl-title')?.insertAdjacentHTML('afterend', html);
+    if (typeof data.priority === 'number') {
+        el.className = el.className.replace(/priority-\d/, `priority-${data.priority}`);
     }
 }
 
@@ -522,11 +556,34 @@ function addHistoryRow(data) {
 //  TRADING — Controls
 // ═══════════════════════════════════════════════════════════════
 
+// Mutating endpoints need X-API-Key when the server has SQUAWK_API_KEY set.
+// The key is read from localStorage ('squawk_api_key'); on 401 we ask once and store it.
+function storedApiKey() {
+    try { return localStorage.getItem('squawk_api_key') || ''; } catch (e) { return ''; }
+}
+
+async function apiPost(url) {
+    const send = () => {
+        const key = storedApiKey();
+        return fetch(url, { method: 'POST', headers: key ? { 'X-API-Key': key } : {} });
+    };
+    let resp = await send();
+    if (resp.status === 401) {
+        const entered = window.prompt('This server requires an API key (X-API-Key):');
+        if (entered) {
+            try { localStorage.setItem('squawk_api_key', entered.trim()); } catch (e) { /* ignore */ }
+            resp = await send();
+        }
+    }
+    return resp;
+}
+
 dom.tradingToggleBtn.addEventListener('click', async () => {
     try {
-        const resp = await fetch('/api/trading/toggle', { method: 'POST' });
+        const resp = await apiPost('/api/trading/toggle');
         const data = await resp.json();
-        updateTradingToggle(data.trading_enabled);
+        if (resp.ok) updateTradingToggle(data.trading_enabled);
+        else console.warn('Toggle trading rejected:', data.detail || resp.status);
     } catch (e) {
         console.error('Toggle trading failed:', e);
     }
@@ -535,7 +592,7 @@ dom.tradingToggleBtn.addEventListener('click', async () => {
 dom.closeAllBtn.addEventListener('click', async () => {
     if (!confirm('⚠️ Close ALL open positions?')) return;
     try {
-        const resp = await fetch('/api/trading/close-all', { method: 'POST' });
+        const resp = await apiPost('/api/trading/close-all');
         const data = await resp.json();
         console.log('Close all result:', data);
     } catch (e) {
@@ -545,7 +602,7 @@ dom.closeAllBtn.addEventListener('click', async () => {
 
 async function closePosition(posId) {
     try {
-        const resp = await fetch(`/api/trading/close/${posId}`, { method: 'POST' });
+        const resp = await apiPost(`/api/trading/close/${posId}`);
         const data = await resp.json();
         console.log('Close position result:', data);
     } catch (e) {
@@ -827,6 +884,44 @@ function updateStatsFromServer(data) {
         state.headlineCount = data.total;
         dom.headlineCount.textContent = `${data.total} headlines`;
     }
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+//  SOURCE HEALTH
+// ═══════════════════════════════════════════════════════════════
+
+async function fetchSourceHealth() {
+    try {
+        const resp = await fetch('/api/sources');
+        if (!resp.ok) return;
+        renderSourceHealth(await resp.json());
+    } catch (e) {
+        console.warn('Fetch source health failed:', e);
+    }
+}
+
+function renderSourceHealth(sources) {
+    if (!dom.srcHealthBtn) return;
+    const enabled = sources.filter(s => s.enabled && s.health);
+    const ok = enabled.filter(s => s.health.status === 'ok').length;
+    const down = enabled.filter(s => s.health.status === 'down').length;
+    dom.srcHealthText.textContent = `SOURCES ${ok}/${enabled.length}`;
+    dom.srcHealthBtn.className = 'src-health-btn ' + (down > 0 ? 'bad' : (ok < enabled.length ? 'warn' : 'good'));
+
+    const rows = enabled.map(s => {
+        const h = s.health;
+        const when = h.last_ok ? new Date(h.last_ok).toLocaleTimeString('en-US', { hour12: false }) : '-';
+        const err = h.last_error && h.consecutive_failures ? ` - ${escapeHtml(h.last_error)}` : '';
+        return `<div class="src-row"><span class="src-dot ${h.status}"></span>` +
+               `<span class="src-name">${escapeHtml(s.label)}</span>` +
+               `<span class="src-meta">${(s.reliability * 100).toFixed(0)}% | ${h.items_emitted}/${h.items_seen} | ${when}${err}</span></div>`;
+    }).join('');
+    dom.srcHealthPanel.innerHTML = rows || '<div class="src-row">No sources</div>';
+}
+
+if (dom.srcHealthBtn) {
+    dom.srcHealthBtn.addEventListener('click', () => dom.srcHealthPanel.classList.toggle('hidden'));
 }
 
 
