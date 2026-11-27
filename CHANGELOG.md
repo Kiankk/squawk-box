@@ -97,6 +97,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Fast-path card task leak.** `_card_fast` kept an entry for every headline that never reached the slow path. Entries now remove
+  themselves through a done callback, are swept after a TTL, and are dropped where the trading dispatcher skips a headline.
 - **Track record clock and sample size.** Prices are now measured from the card's publish time (the card event's `ts_ms`) rather than
   from when the story was first seen; `first_seen_ms` is stored per leg (additive migration) and the report's `timing` block shows the
   publish delay. The trial is the card: `n`, the hit rate, its Wilson interval and the `insufficient data (<30)` flag use `n_cards` (a card

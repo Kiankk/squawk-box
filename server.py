@@ -204,6 +204,27 @@ stats = {
 card_service = CardService(lambda: get_db())     # resolved at call time so tests can monkeypatch get_db
 track_recorder = track_record.TrackRecorder(lambda: get_db(), track_record.HttpBarProvider())
 _card_fast: dict = {}        # headline id -> fast-path card task (the slow path waits for it)
+_card_fast_started: dict = {}    # headline id -> monotonic start, for the TTL sweep
+CARD_FAST_TTL_SEC = 120.0
+
+
+def _register_card_fast(headline_id: str, task: asyncio.Task) -> None:
+    """
+    Track a fast-path card task for the slow path to await. The entry removes itself when the task finishes (a headline the slow
+    path never sees would otherwise leak it), and entries older than CARD_FAST_TTL_SEC are swept as a backstop.
+    """
+    now = time.monotonic()
+    for hid in [h for h, t0 in _card_fast_started.items() if now - t0 > CARD_FAST_TTL_SEC]:
+        _card_fast.pop(hid, None)
+        _card_fast_started.pop(hid, None)
+    _card_fast[headline_id] = task
+    _card_fast_started[headline_id] = now
+
+    def _forget(t: asyncio.Task, hid: str = headline_id) -> None:
+        if _card_fast.get(hid) is t:
+            _card_fast.pop(hid, None)
+            _card_fast_started.pop(hid, None)
+    task.add_done_callback(_forget)
 
 # Trading engine globals (initialized at startup)
 _executor = None
@@ -741,7 +762,7 @@ async def publish_headline(headline: Headline) -> dict:
     for d in new_releases:
         await publish_release(d, headline.id, headline.source_label or headline.source_id)
 
-    _card_fast[headline.id] = _fire_and_forget(card_service.on_headline(headline), f"cards:{headline.id}")
+    _register_card_fast(headline.id, _fire_and_forget(card_service.on_headline(headline), f"cards:{headline.id}"))
     _fire_and_forget(_generate_and_push_audio(h_dict), f"tts:{headline.id}")
     return h_dict
 
@@ -810,6 +831,7 @@ def _signal_payload(llm_signal) -> dict:
 async def _await_card_fast_path(headline_id: str) -> None:
     """The retraction check of the fast path must finish before the slow path may create a card for the same headline."""
     task = _card_fast.pop(headline_id, None)
+    _card_fast_started.pop(headline_id, None)
     if task is not None:
         try:
             await asyncio.shield(task)
@@ -902,6 +924,8 @@ async def trading_dispatcher():
         try:
             headline: Headline = await trading_queue.get()
             if headline.priority < cfg.MIN_PRIORITY_FOR_TRADING:
+                _card_fast.pop(headline.id, None)          # no slow path will ever await this headline's fast-path task
+                _card_fast_started.pop(headline.id, None)
                 continue
             _fire_and_forget(analyze_for_signal(headline, llm_engine, signal_mgr), f"signal:{headline.id}")
         except asyncio.CancelledError:

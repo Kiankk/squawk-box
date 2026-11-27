@@ -230,3 +230,34 @@ def test_fast_lane_flag_comes_from_source_reliability(monkeypatch):
     assert build_headline(lo, "Fed's Powell speaks", "", None, analyze_headline_ex).fast_lane is False
     monkeypatch.setenv("SQUAWK_FAST_LANE_MIN_RELIABILITY", "0.5")
     assert polling.is_fast_lane(0.6) is True
+
+
+async def test_card_fast_entries_do_not_leak():
+    import asyncio
+    import time as _time
+    import server
+
+    server._card_fast.clear()
+    server._card_fast_started.clear()
+
+    async def quick():
+        return []
+
+    t = asyncio.create_task(quick())
+    server._register_card_fast("h-done", t)
+    assert "h-done" in server._card_fast
+    await t
+    await asyncio.sleep(0)
+    assert "h-done" not in server._card_fast and "h-done" not in server._card_fast_started      # popped by the done callback
+
+    stuck = asyncio.create_task(asyncio.sleep(60))
+    server._register_card_fast("h-stuck", stuck)
+    server._card_fast_started["h-stuck"] = _time.monotonic() - server.CARD_FAST_TTL_SEC - 1
+    t2 = asyncio.create_task(asyncio.sleep(60))
+    server._register_card_fast("h-new", t2)                                                       # the next registration sweeps the expired one
+    assert "h-stuck" not in server._card_fast and "h-new" in server._card_fast
+    for x in (stuck, t2):
+        x.cancel()
+    await asyncio.gather(stuck, t2, return_exceptions=True)
+    server._card_fast.clear()
+    server._card_fast_started.clear()
