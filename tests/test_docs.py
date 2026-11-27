@@ -41,7 +41,7 @@ def test_every_env_var_is_in_env_example():
 
 
 def test_docs_exist_and_architecture_has_a_mermaid_diagram():
-    for name in ("ARCHITECTURE.md", "CONFIGURATION.md", "BACKTESTING.md"):
+    for name in ("ARCHITECTURE.md", "CONFIGURATION.md", "BACKTESTING.md", "SUBSCRIBER_API.md"):
         assert os.path.getsize(os.path.join(ROOT, "docs", name)) > 1000
     assert "```mermaid" in read("docs", "ARCHITECTURE.md")
     assert "## [2.2.0]" in read("CHANGELOG.md")

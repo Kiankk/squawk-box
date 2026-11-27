@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Subscriber API.** Multi-key access for selling the cards. `squawkbox keys create|list|revoke|webhook|plans` manages keys
+  stored as `sha256` hashes (plaintext shown once, never logged, constant-time compare) with a plan (`basic`, `pro`, `internal`),
+  a per-key rate limit and category / asset entitlements. `GET /api/v1/cards` polls with a `since` cursor,
+  `GET /api/v1/stream` is Server-Sent Events with replay from `Last-Event-ID`, and per-subscriber webhooks are signed
+  (`X-Squawk-Signature`, HMAC-SHA256 over `timestamp.body`), retried with backoff and filtered by minimum confidence, categories,
+  assets and a watchlist. Per-key token-bucket rate limits, failed-auth throttling, SSRF-safe webhook URLs. See
+  [docs/SUBSCRIBER_API.md](docs/SUBSCRIBER_API.md). Dashboard endpoints and their CSRF protections are unchanged.
+  Settings: `SQUAWK_SUBSCRIBER_API`, `SQUAWK_SSE_KEEPALIVE_SEC`, `SQUAWK_SSE_REPLAY_MAX`, `SQUAWK_WEBHOOK_MAX_ATTEMPTS`,
+  `SQUAWK_WEBHOOK_TIMEOUT_SEC`, `SQUAWK_WEBHOOK_ALLOW_INSECURE`.
+
 - **Track record.** `track_record.py` records, for every card leg, the reference price (close of the last 1-minute bar
   completed at the card's timestamp) and the forward return in the signalled direction at +1, +5, +15 and +60 minutes, from
   Binance public klines and Yahoo 1-minute bars. Assets with no free feed (US 2y yield, non-US yields) are marked `unpriced`

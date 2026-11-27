@@ -103,6 +103,19 @@ read from the environment are edited in the file.
 
 The impact playbook that drives the rules path lives in `squawkbox/data/macro_playbook.toml` (see ARCHITECTURE.md).
 
+### Subscriber API
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SQUAWK_SUBSCRIBER_API` | `1` | `0` does not mount `/api/v1` at all. |
+| `SQUAWK_SSE_KEEPALIVE_SEC` | `15` | Interval of `: ping` comments on `/api/v1/stream`. |
+| `SQUAWK_SSE_REPLAY_MAX` | `1000` | Most events replayed from `Last-Event-ID`; a longer backlog sends a `gap` event and skips the oldest. |
+| `SQUAWK_WEBHOOK_MAX_ATTEMPTS` | `5` | Delivery attempts per webhook event (exponential backoff, `Retry-After` honoured). |
+| `SQUAWK_WEBHOOK_TIMEOUT_SEC` | `10` | HTTP timeout of one webhook POST. |
+| `SQUAWK_WEBHOOK_ALLOW_INSECURE` | `0` | `1` allows `http://` and private or loopback webhook targets. Development only; otherwise https to a public address is enforced when configuring and again when delivering. |
+
+Keys, plans and webhooks are managed with `squawkbox keys ...` and documented in [SUBSCRIBER_API.md](SUBSCRIBER_API.md).
+
 ## `trading_config.py` constants
 
 Edit the file to change these.
@@ -183,6 +196,7 @@ instrument into `BinanceExecutor`; by default only BTC (`BTC/USDT:USDT`) and ETH
 | `python -m squawkbox doctor [--offline] [--all-feeds] [--json]` | Validate configuration and connectivity; exit code 1 on failure. |
 | `python -m squawkbox backtest ...` | See [BACKTESTING.md](BACKTESTING.md). |
 | `python -m squawkbox export ...` | Dump `trading.db` signals to the replay format. |
+| `python -m squawkbox keys create|list|revoke|webhook|plans` | Subscriber API keys and webhooks; see [SUBSCRIBER_API.md](SUBSCRIBER_API.md). |
 | `python -m squawkbox healthcheck` | Exit 0 when `/api/health` answers 200 (Docker `HEALTHCHECK`). |
 | `squawkbox ...` | Same commands after `pip install -e .`. |
 | `make run`, `make doctor`, `make check`, `make docker-up` | Shortcuts (`make help`). |

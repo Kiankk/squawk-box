@@ -30,6 +30,7 @@ from ingestion import (
 import econ_calendar
 import latency
 import signal_card
+import subscriber_api
 import track_record
 import polling
 import surprise
@@ -90,6 +91,9 @@ def _cors_origins() -> List[str]:
     raw = os.getenv("SQUAWK_CORS_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000")
     return [o.strip() for o in raw.split(",") if o.strip()]
 
+
+if os.getenv("SQUAWK_SUBSCRIBER_API", "1").strip().lower() not in ("0", "false", "no", "off"):
+    app.include_router(subscriber_api.router)        # /api/v1: key-authenticated, independent of the dashboard auth
 
 app.add_middleware(
     CORSMiddleware,
@@ -869,6 +873,17 @@ async def _startup():
     else:
         logger.info("Economic calendar: disabled (SQUAWK_CALENDAR=0)")
     card_service.add_listener(_card_listener)
+    subscriber_api.state.db_getter = lambda: get_db()
+    card_service.add_listener(subscriber_api.state.hub.on_card_event)       # SSE streams
+    try:
+        from webhooks import WebhookDispatcher
+        subscriber_api.state.webhooks = WebhookDispatcher(subscriber_api.state.store)
+        card_service.add_listener(subscriber_api.state.webhooks.on_card_event)   # per-subscriber webhooks
+        n_keys = len(await asyncio.to_thread(subscriber_api.state.store.list))
+        n_hooks = len(await asyncio.to_thread(subscriber_api.state.store.webhook_subscribers))
+        logger.info(f"✓ Subscriber API: {n_keys} keys, {n_hooks} with webhooks")
+    except Exception as e:
+        logger.warning(f"Subscriber webhooks disabled: {e}")
     if track_record.tracking_enabled():
         card_service.add_listener(track_recorder.on_card_event)
         _spawn(track_recorder.run(), 'track_recorder')                   # prices each card leg at +1/+5/+15/+60 min
@@ -960,6 +975,8 @@ async def _shutdown():
     if price_feed._feed_instance:
         await _safe("price_feed", price_feed._feed_instance.stop())
     await _safe("track_recorder", track_recorder.provider.close())
+    if subscriber_api.state.webhooks is not None:
+        await _safe("webhooks", subscriber_api.state.webhooks.close())
     if _executor is not None and hasattr(_executor, "cleanup"):
         await _safe("executor", _executor.cleanup())
     if database._db_instance:

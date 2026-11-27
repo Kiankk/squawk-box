@@ -84,16 +84,17 @@ flowchart LR
 | `signal_card.py` | Fundamental signal cards: asset registry, macro playbook loader, `rules_card` / `llm_card` / `release_card` builders, `CardEngine` (conflicts, retraction and contradiction detection). |
 | `card_service.py` | Decides when cards are produced, persists `cards` / `card_events`, fans events out to the WebSocket, alerts and other listeners. |
 | `track_record.py` | Prices every card leg at +1/+5/+15/+60 min from free 1-minute bars (no lookahead, unpriced assets excluded) and aggregates hit rate, mean and median return with sample sizes. |
+| `subscribers.py`, `subscriber_api.py`, `webhooks.py` | Paid API: hashed keys, plans and entitlements, rate limits, `/api/v1` polling and SSE, signed webhooks. |
 | `rules_signal.py` | Deterministic signal from the filter output. Pure function: same input, same output. Used as the live fallback and as the default backtest signal. |
 | `signal_manager.py` | The risk brain. Twelve sequential gates, position sizing by confidence tier, SL/TP derivation, daily counters persisted per UTC day. Accepts an injectable clock so the backtester runs the identical code on simulated time. |
 | `executor.py` | `PaperExecutor` (simulated) and `BinanceExecutor` (ccxt). Shared pure helpers `compute_sl_tp` and `ratchet_trailing_stop`. |
 | `notifier.py` | Fire-and-forget alerts: bounded queue, per-channel token bucket, retries with backoff. |
 | `latency.py` | Latency instrumentation: pipeline stamps, `detect_lag_ms`, per-source median/p90 and first-to-report rate, write-behind persistence. |
-| `database.py` | Async SQLite (WAL): `signals`, `trades`, `daily_stats`, `equity_snapshots`, `risk_state`, `headline_latency`, `story_reports`, `data_releases`, `cards`, `card_events`, `track_legs`, `track_returns`. |
+| `database.py` | Async SQLite (WAL): `signals`, `trades`, `daily_stats`, `equity_snapshots`, `risk_state`, `headline_latency`, `story_reports`, `data_releases`, `cards`, `card_events`, `track_legs`, `track_returns`, `api_keys`, `webhook_deliveries`. |
 | `server.py` | FastAPI app: dashboard, REST, WebSocket, lifespan startup/shutdown of every background task. |
 | `price_feed.py` | Live prices (Binance public API for crypto, Yahoo for the rest) for the paper executor. |
 | `backtest/` | Offline replay engine, metrics, report writers, exporter. See [BACKTESTING.md](BACKTESTING.md). |
-| `squawkbox/` | CLI: `run`, `doctor`, `backtest`, `export`, `healthcheck`, `version`. |
+| `squawkbox/` | CLI: `run`, `doctor`, `backtest`, `export`, `keys`, `healthcheck`, `version`; the playbook data file. |
 
 ## Economic calendar and release bursts
 
@@ -240,6 +241,39 @@ card created at T (created_ms = when we first saw the story)
 * **Limits.** 1-minute bars make the +1m horizon coarse (the reference can be up to a minute older than the story); a bar close is not
   an executable price; yields use a relative change, so means are not comparable across kinds of asset; the first live samples take
   weeks to reach n = 30 in any group.
+
+## Subscriber API
+
+For selling the cards: `subscribers.py` (keys, plans, entitlements, rate limits, filters, signing), `subscriber_api.py`
+(`/api/v1`: `me`, `cards` polling, `stream` SSE, `webhook`), `webhooks.py` (outbound delivery) and `squawkbox keys ...`
+(`squawkbox/keys_cli.py`). Usage is in [SUBSCRIBER_API.md](SUBSCRIBER_API.md); the design points are:
+
+```
+card_service event {seq, type, card}
+    |-- SQLite card_events (seq = autoincrement: the cursor)  <-- GET /api/v1/cards?since=<seq>      (replays history)
+    |-- CardHub (bounded queue per stream)                    --> GET /api/v1/stream, replay from Last-Event-ID then live
+    '-- WebhookDispatcher (one ordered worker per key)        --> signed POST with retries
+ every path: Subscriber.entitled(card)  ->  per-subscriber filters (confidence, categories, assets, watchlist)
+```
+
+* **One cursor.** Polling, SSE ids and webhook event ids are all `card_events.seq`; a card update is an event of its own, so a
+  client that reconnects after an outage gets the invalidations it missed, not just the new cards. The SSE handler subscribes to the
+  live hub *before* it replays from SQLite and skips anything at or below the last id it sent, so nothing falls in the gap and
+  nothing is sent twice.
+* **Keys.** `sqb_<id>_<secret>`; `sha256(secret)` is stored, the plaintext is shown once and never logged, lookup is by id and the
+  compare is `hmac.compare_digest` against the stored hash or, for an unknown id, a dummy hash. Failed attempts are limited per address.
+  Per-key rate limiting is a token bucket (`X-RateLimit-*`, `Retry-After`).
+* **Entitlement before filters.** A plan (or a per-key override) limits categories and assets; legs outside it are removed, and a card with
+  none left is never delivered by any channel.
+* **Webhooks.** HMAC-SHA256 over `timestamp.body` (fresh timestamp per attempt, stable delivery id), retry on network errors / 5xx / 408
+  / 429 with exponential backoff and `Retry-After`, no redirects, https and public addresses only (checked on configuration and again by
+  resolving the host at delivery time).
+* **SQLite and the event loop.** `KeyStore` is blocking `sqlite3` on the same file the async code uses through aiosqlite. A blocking
+  write on the loop thread deadlocks against an aiosqlite transaction that is waiting for a loop turn to commit (it showed up as
+  `database is locked` 10 s later when tested live), so every call from async code goes through `asyncio.to_thread`; a regression test
+  holds an open write transaction while a request authenticates.
+* The dashboard endpoints and their `SQUAWK_API_KEY` / CSRF rules are unchanged; `/api/v1` has its own authentication and uses an
+  `Authorization` header that a browser never attaches by itself.
 
 ## Fast path and slow path
 

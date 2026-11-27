@@ -62,7 +62,7 @@ When the Fed publishes a statement, when a tariff lands, when a tanker is hit in
                                                      paper │ Binance executor
 ```
 
-Details and a full diagram are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Details and a full diagram are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Signal cards for discretionary traders, the track record and the key-authenticated API (polling, SSE, signed webhooks) are described there and in [docs/SUBSCRIBER_API.md](docs/SUBSCRIBER_API.md).
 
 ---
 
