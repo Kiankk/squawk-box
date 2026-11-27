@@ -273,7 +273,8 @@ def parse_feed(body: bytes) -> "tuple[List[FeedItem], bool]":
             published=pub,
             guid=getattr(entry, "id", "") or "",
         ))
-    failed = (not items) and bool(getattr(parsed, "bozo", False)) and not parsed.feed
+    # feedparser sets `version` only when it recognised an RSS/Atom document
+    failed = (not items) and not getattr(parsed, "version", "")
     return items, failed
 
 
