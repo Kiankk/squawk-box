@@ -86,7 +86,9 @@ Each rule below has a test in `tests/test_backtest.py`.
 
 1. **Next-bar-open entry.** A signal fills at the open of the first bar whose open time is *strictly
    after* `headline time + --latency-sec`. A headline inside bar *t*, or exactly at its open, never
-   fills at bar *t*'s price.
+   fills at bar *t*'s price. If that bar opens more than `--max-entry-gap-bars` bar-intervals (default 3)
+   after `headline time + latency` - a hole in the price data - the fill is skipped and counted as
+   `stale_entry_bar` instead of trading at a price from hours later (`0` disables the bound).
 2. **Exits are visible at the bar's end.** If a stop or target is hit inside a bar, the position
    counts as open for the risk gates until that bar ends. A headline arriving mid-bar cannot use a
    slot that the same bar frees later.
@@ -115,12 +117,12 @@ costs, and the real LLM's latency (use `--latency-sec` to approximate it).
 | `trades`, `win_rate_pct` | Closed trades; share with net P&L above zero. |
 | `profit_factor` | Gross profit / gross loss. `null` (printed `n/a`) when there are no losing trades. |
 | `expectancy` | Mean net P&L per trade in dollars (`expectancy_pct`: mean P&L as % of position size). |
-| `max_drawdown`, `max_drawdown_pct` | Largest peak-to-trough fall of the *realised* equity curve (sampled at each close). |
+| `max_drawdown`, `max_drawdown_pct` | Largest peak-to-trough fall of the *realised* equity curve, sampled at each close only. Open-position (mark-to-market) losses between closes are **not** included, so intra-trade drawdown is understated and the figure should be read as a lower bound. |
 | `sharpe_daily` | Mean over standard deviation of daily returns x sqrt(365), zero risk-free rate, UTC days from the first to the last close including idle days. `sharpe_days` is the sample size; below about 30 days it is not meaningful and the CLI says so. |
 | `sharpe_per_trade` | Mean over standard deviation of per-trade % returns (not annualised). |
 | `fees_paid`, `avg_hold_min`, `return_pct`, `total_pnl` | As named. |
 | `by_category`, `by_source`, `by_instrument` | Trades, win rate, total P&L, expectancy and profit factor per group, best first. |
-| `counters` | Why headlines did not become trades: `filtered_out`, `below_priority`, `no_recorded_signal`, `non_tradeable`, `rejected_by_risk`, `no_price_data`, `no_entry_bar`. |
+| `counters` | Why headlines did not become trades: `filtered_out`, `below_priority`, `no_recorded_signal`, `non_tradeable`, `rejected_by_risk`, `no_price_data`, `no_entry_bar`, `stale_entry_bar`. |
 | `rejections` | The risk gate that rejected each signal (`SIGNAL_THROTTLE_...`, `MAX_POSITIONS_REACHED`, `DAILY_LOSS_LIMIT_HIT`, ...). |
 
 ## Backtesting your own live history

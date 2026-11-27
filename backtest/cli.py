@@ -39,6 +39,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fee-bps", type=float, default=4.0, help="Fee per side in basis points of notional")
     p.add_argument("--slippage-bps", type=float, default=2.0, help="Adverse slippage on market fills, bps")
     p.add_argument("--latency-sec", type=float, default=0.0, help="Delay before the earliest possible fill")
+    p.add_argument("--max-entry-gap-bars", type=float, default=3.0,
+                   help="Skip a fill when the next bar opens more than this many bar-intervals after "
+                        "headline + latency (data gap); 0 disables the bound")
     p.add_argument("--starting-equity", type=float, default=cfg.PAPER_STARTING_EQUITY)
     p.add_argument("--out", default="backtest_out", help="Output directory")
     p.add_argument("--json", action="store_true", help="Print the full metrics JSON instead of the text summary")
@@ -115,7 +118,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     config = BacktestConfig(
         starting_equity=args.starting_equity, fee_bps=args.fee_bps, slippage_bps=args.slippage_bps,
-        latency_sec=args.latency_sec, signal_mode=mode, rules_confidence_cap=args.rules_cap,
+        latency_sec=args.latency_sec,
+        max_entry_gap_bars=args.max_entry_gap_bars or None, signal_mode=mode, rules_confidence_cap=args.rules_cap,
         min_priority=args.min_priority, min_confidence=args.min_confidence,
     )
     result = Backtester(bars, config).run(headlines, recorded)

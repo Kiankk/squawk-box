@@ -211,8 +211,10 @@ class Bars:
     def end(self, i: int) -> float:
         return self.ts[i] + self.bar_sec
 
-    def first_index_after(self, t: float) -> Optional[int]:
-        """Index of the first bar whose OPEN time is strictly after t (None if there is none)."""
+    def first_index_after(self, t: float, max_gap_sec: Optional[float] = None) -> Optional[int]:
+        """Index of the first bar whose OPEN time is strictly after t (None if there is none).
+        With `max_gap_sec`, a bar opening more than that many seconds after t is treated as stale
+        (a hole in the data) and None is returned instead of filling at a price from far in the future."""
         lo, hi = 0, len(self.ts)
         while lo < hi:
             mid = (lo + hi) // 2
@@ -220,7 +222,11 @@ class Bars:
                 hi = mid
             else:
                 lo = mid + 1
-        return lo if lo < len(self.ts) else None
+        if lo >= len(self.ts):
+            return None
+        if max_gap_sec is not None and self.ts[lo] - t > max_gap_sec:
+            return None
+        return lo
 
 
 def make_bars(instrument: str, rows: Iterable[tuple], bar_sec: Optional[float] = None) -> Bars:

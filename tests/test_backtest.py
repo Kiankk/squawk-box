@@ -497,3 +497,35 @@ def test_empty_run_produces_valid_outputs(tmp_path):
     res = run({"BTC": bars_of("BTC", flat(100, 3))}, [])
     assert res.trades == [] and res.ending_equity == res.config.starting_equity
     assert "No trades" in render_html(res)
+
+
+# ═══ stale entry bars (data gaps) ═════════════════════════════════
+
+def gapped_bars(gap_bars):
+    """Five bars, then a hole of `gap_bars` bar-intervals, then more bars at a very different price."""
+    first = [(100, 100, 100, 100)] * 5
+    t_after = T0 + (5 + gap_bars) * DT
+    after = make_bars("BTC", [(T0 + i * DT, *first[i]) for i in range(5)]
+                      + [(t_after + i * DT, 150, 150, 150, 150) for i in range(5)], DT)
+    return {"BTC": after}
+
+
+def test_fill_across_a_long_data_gap_is_skipped():
+    res = run(gapped_bars(500), [head(T0 + 4 * DT + 5)])
+    assert res.trades == [] and res.counters["stale_entry_bar"] == 1
+
+
+def test_small_gap_still_fills_and_bound_is_configurable():
+    ok = run(gapped_bars(1), [head(T0 + 4 * DT + 5)])
+    assert len(ok.trades) == 1
+    strict = run(gapped_bars(1), [head(T0 + 4 * DT + 5)], max_entry_gap_bars=1.0)
+    assert strict.trades == [] and strict.counters["stale_entry_bar"] == 1
+    off = run(gapped_bars(500), [head(T0 + 4 * DT + 5)], max_entry_gap_bars=None)
+    assert len(off.trades) == 1
+
+
+def test_first_index_after_respects_max_gap():
+    b = bars_of("BTC", flat(100, 3))
+    assert b.first_index_after(T0 + 1, max_gap_sec=60) == 1
+    assert b.first_index_after(T0 - 1000, max_gap_sec=60) is None
+    assert b.first_index_after(T0 - 1000) == 0

@@ -49,6 +49,9 @@ class BacktestConfig:
     # them allowed to trade, so the cap is raised here (and reported in the output).
     rules_confidence_cap: float = 0.95
     min_priority: int = field(default_factory=lambda: cfg.MIN_PRIORITY_FOR_TRADING)
+    # A fill is skipped when the next bar opens more than this many bar-intervals after headline + latency
+    # (a gap in the price data). None disables the bound.
+    max_entry_gap_bars: Optional[float] = 3.0
     min_confidence: Optional[float] = None   # override trading_config.MIN_CONFIDENCE for this run (threshold sweeps)
 
 
@@ -122,7 +125,7 @@ class Backtester:
         mgr.note_equity(equity)
         counters = {k: 0 for k in (
             "headlines", "filtered_out", "below_priority", "no_recorded_signal", "non_tradeable",
-            "rejected_by_risk", "no_price_data", "no_entry_bar", "trades")}
+            "rejected_by_risk", "no_price_data", "no_entry_bar", "stale_entry_bar", "trades")}
         trades: List[Trade] = []
         pending: list = []                 # heap of (exit_ts, seq, Trade)
         seq = itertools.count()
@@ -163,9 +166,13 @@ class Backtester:
             if bars is None:
                 counters["no_price_data"] += 1
                 continue
-            i0 = bars.first_index_after(h.ts + c.latency_sec)
+            fill_after = h.ts + c.latency_sec
+            i0 = bars.first_index_after(fill_after)
             if i0 is None:
                 counters["no_entry_bar"] += 1
+                continue
+            if c.max_entry_gap_bars is not None and bars.ts[i0] - fill_after > c.max_entry_gap_bars * bars.bar_sec:
+                counters["stale_entry_bar"] += 1         # data hole: the next bar's price is not a fair fill
                 continue
 
             trade = self._simulate_trade(trade_signal, sig, h, bars, i0)

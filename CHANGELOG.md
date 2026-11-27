@@ -25,6 +25,9 @@ All notable changes to this project are documented here. The format follows
   fallback now needs at least 0.5 token Jaccard overlap.
 - **Startup sync.** `BinanceExecutor` refuses new entries until balance and reconcile have both succeeded (exits stay
   allowed) and retries the sync periodically; the starting-equity baseline is never persisted from an unverified balance.
+- **Backtest stale fills.** A fill is skipped (`stale_entry_bar` counter) when the next bar opens more than
+  `max_entry_gap_bars` (default 3, `--max-entry-gap-bars`) bar-intervals after headline + latency. The docs now state
+  that max drawdown is measured on realised closes only.
 
 ## [2.2.0]
 
