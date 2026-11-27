@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format follows
   `toggle` accepts `{"enabled": bool}`. The dashboard sends the header.
 - **LLM parsing.** Non-finite or out-of-range confidence (NaN, inf, negative, >100) and unknown/empty instruments now
   yield `NO_TRADE`; values in (1, 100] are read as percentages; there is no default-to-BTC or substring matching.
+- **Daily rollover.** `on_trade_opened`, `on_trade_closed` and `adopt_position` roll the UTC day first, so a close
+  just after midnight is booked on the new day instead of being wiped by the next reset (also fixes the backtest).
 
 ## [2.2.0]
 

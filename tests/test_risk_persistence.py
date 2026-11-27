@@ -130,3 +130,33 @@ async def test_percent_limit_blocks_signal(real_db, monkeypatch):
     m._daily_pnl = -100.0                      # hits 1% of 10k although well under $500
     assert await m.process_signal(sig()) is None
     assert "DAILY_LOSS_LIMIT_HIT" in m.stats["rejection_reasons"]
+
+
+# ═══ daily rollover ordering ═══════════════════════════════════════
+
+def _utc(h, m, day=5):
+    import datetime as _dt
+    return _dt.datetime(2026, 1, day, h, m, tzinfo=_dt.timezone.utc).timestamp()
+
+
+def test_trade_closed_after_midnight_lands_on_the_new_day():
+    now = [_utc(23, 50)]
+    m = SignalManager(clock=lambda: now[0], persist=False, starting_equity=1000.0)
+    m.on_trade_opened("BTC")
+    assert m.stats["trading_day"] == "2026-01-05" and m.stats["daily_trade_count"] == 1
+    now[0] = _utc(0, 10, day=6)
+    m.on_trade_closed("BTC", -450.0)
+    assert m.stats["trading_day"] == "2026-01-06"
+    assert m.stats["daily_pnl"] == -450.0                      # not wiped by a later reset
+
+
+def test_trade_opened_and_adopted_after_midnight_count_on_the_new_day():
+    now = [_utc(23, 50)]
+    m = SignalManager(clock=lambda: now[0], persist=False, starting_equity=1000.0)
+    m.on_trade_opened("BTC")
+    now[0] = _utc(0, 5, day=6)
+    m.on_trade_opened("ETH")
+    assert m.stats["daily_trade_count"] == 1                   # ETH is the first trade of the new day
+    now[0] = _utc(0, 6, day=6)
+    m.adopt_position("GOLD")
+    assert m.stats["daily_trade_count"] == 1 and m.stats["trading_day"] == "2026-01-06"
