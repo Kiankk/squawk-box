@@ -18,7 +18,7 @@ import re
 import time
 import hashlib
 import logging
-from typing import Optional, Dict, Tuple
+from typing import Optional, Dict
 from dataclasses import dataclass, asdict
 
 import trading_config as cfg
@@ -64,7 +64,7 @@ class LLMSignal:
 SYSTEM_PROMPT = """You are an elite NEWS SCALP TRADER at a top quantitative hedge fund.
 You trade the INITIAL MARKET REACTION to breaking headlines — holding for 5 to 60 minutes MAX.
 
-YOUR JOB: Determine if this headline will cause an IMMEDIATE, tradeable price move. 
+YOUR JOB: Determine if this headline will cause an IMMEDIATE, tradeable price move.
 You ONLY trade genuinely surprising, market-moving news — NOT routine commentary or old news.
 
 INSTRUMENTS YOU CAN TRADE:
@@ -87,7 +87,7 @@ SCALPING RULES:
 
 WHAT ACTUALLY MOVES MARKETS (trade these):
 - Surprise Fed rate decisions or emergency statements
-- Unexpected tariff/trade war announcements  
+- Unexpected tariff/trade war announcements
 - Wars, military strikes, geopolitical escalations
 - Major economic data MISSES (CPI, NFP, GDP far from consensus)
 - Surprise presidential executive orders on markets/trade

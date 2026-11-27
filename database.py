@@ -5,13 +5,10 @@ Stores signals, trades, and daily performance for analysis and backtesting.
 Uses aiosqlite for non-blocking async operations.
 """
 
-import os
-import json
-import asyncio
 import aiosqlite
 import logging
-from datetime import datetime, date
-from typing import Optional, List, Dict
+from datetime import date
+from typing import Optional, List
 
 import trading_config as cfg
 
@@ -113,7 +110,7 @@ class TradingDatabase:
     async def insert_signal(self, signal: dict):
         """Store an LLM-generated signal."""
         await self._db.execute("""
-            INSERT OR IGNORE INTO signals 
+            INSERT OR IGNORE INTO signals
             (id, timestamp, headline_id, headline_text, source, category,
              direction, instrument, confidence, urgency, magnitude, reasoning, was_traded)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -139,7 +136,7 @@ class TradingDatabase:
     async def insert_trade(self, trade: dict):
         """Store a new trade."""
         await self._db.execute("""
-            INSERT INTO trades 
+            INSERT INTO trades
             (id, signal_id, instrument, symbol, direction, entry_price,
              quantity, position_usd, stop_loss, take_profit, status, headline_text)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -156,7 +153,7 @@ class TradingDatabase:
                           pnl: float, pnl_pct: float, reason: str):
         """Mark a trade as closed."""
         await self._db.execute("""
-            UPDATE trades SET 
+            UPDATE trades SET
                 exit_price = ?, pnl = ?, pnl_pct = ?,
                 status = 'CLOSED', closed_at = datetime('now'),
                 close_reason = ?

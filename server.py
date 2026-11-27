@@ -234,8 +234,6 @@ async def trading_status():
     """Return full trading engine status."""
     global _executor, _signal_manager
     llm = await get_llm_engine()
-    db = await get_db()
-
     return JSONResponse({
         "trading_enabled": _signal_manager.trading_enabled if _signal_manager else False,
         "mode": "PAPER" if cfg.PAPER_MODE else "LIVE",
@@ -442,7 +440,7 @@ async def dispatcher():
                     audio_file = await synthesize_headline(hd['title'])
                     audio_url = f"/static/audio/{audio_file}"
                     hd['audio_url'] = audio_url
-                    
+
                     # Push 'audio_ready' event to clients
                     if connected_clients:
                         msg = json.dumps({"type": "audio_ready", "id": hd['id'], "audio_url": audio_url})
@@ -584,7 +582,7 @@ async def _startup():
     logger.info("═" * 60)
 
     # ─── Initialize Database ─────────────────────────────────
-    db = await get_db()
+    await get_db()
     logger.info("✓ Database connected")
 
     # ─── Initialize Trading Engine ───────────────────────────

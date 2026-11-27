@@ -12,7 +12,6 @@ which one is active.
 
 import asyncio
 import uuid
-import time
 import logging
 from abc import ABC, abstractmethod
 from datetime import datetime
@@ -308,7 +307,6 @@ class PaperExecutor(BaseExecutor):
     async def update_prices(self):
         """Update all position prices and check SL/TP + max duration triggers."""
         positions_to_close = []
-        now = time.time()
 
         for pid, position in self.positions.items():
             try:
@@ -319,7 +317,7 @@ class PaperExecutor(BaseExecutor):
                 if getattr(cfg, 'ENABLE_TRAILING_STOP', False):
                     activation_pct = cfg.TRAILING_STOP_ACTIVATION_PCT / 100.0
                     trail_dist = cfg.TRAILING_STOP_DISTANCE_PCT / 100.0
-                    
+
                     if position.direction == 'LONG':
                         if (position.high_watermark - position.entry_price) / position.entry_price >= activation_pct:
                             new_sl = position.high_watermark * (1 - trail_dist)
@@ -452,7 +450,7 @@ class BinanceExecutor(BaseExecutor):
     def __init__(self):
         super().__init__()
         import ccxt.async_support as ccxt
-        
+
         self.exchange = ccxt.binanceusdm({
             'apiKey': cfg.BINANCE_API_KEY,
             'secret': cfg.BINANCE_API_SECRET,
@@ -463,7 +461,7 @@ class BinanceExecutor(BaseExecutor):
         })
         if cfg.BINANCE_TESTNET:
             self.exchange.set_sandbox_mode(True)
-            
+
         logger.info(f"⚡ Live Binance Executor initialized (Testnet: {cfg.BINANCE_TESTNET})")
 
     async def execute_signal(self, signal: TradeSignal) -> Optional[Position]:
@@ -480,7 +478,7 @@ class BinanceExecutor(BaseExecutor):
         return 0.0
 
     async def update_prices(self):
-        # In a real implementation we would fetch live PnL from the exchange 
+        # In a real implementation we would fetch live PnL from the exchange
         # or use websocket streams.
         pass
 

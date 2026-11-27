@@ -18,7 +18,7 @@ import time
 import uuid
 import logging
 from datetime import datetime, date
-from typing import Optional, Dict, List
+from typing import Optional, Dict
 from dataclasses import dataclass, asdict, field
 from collections import deque
 

@@ -169,7 +169,6 @@ class LivePriceFeed:
 
     async def _fetch_yahoo_batch(self):
         """Fetch all Yahoo Finance prices using the chart endpoint."""
-        now = time.time()
         tasks = []
         for instrument, yahoo_symbol in YAHOO_SYMBOLS.items():
             tasks.append(self._fetch_yahoo_single(instrument))

@@ -6,7 +6,6 @@ Uses edge-tts (Microsoft Neural TTS) for high-quality, zero-latency audio genera
 
 import os
 import uuid
-import asyncio
 import logging
 
 logger = logging.getLogger("squawkbox.tts")
