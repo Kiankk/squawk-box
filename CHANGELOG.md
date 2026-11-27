@@ -97,6 +97,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Event-loop stalls.** Rebuilding the watchlist (compiling up to 500 entries of regexes), loading it at startup and opening the
+  subscriber key store (SQLite connect and schema) now run in worker threads, and an identical repeat of `PUT /api/watchlist` is not
+  rebuilt.
 - **Bad-key limiter.** One address's failed attempts no longer lock valid keys out (only requests with an invalid or unknown key are
   throttled), and the table evicts the least recently used address instead of being cleared at 5000 entries, which reset every block.
 - **Subscribers saw card internals.** `entitled()` now also filters `conflicts` to the key's entitled assets (they quoted other cards'

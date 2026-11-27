@@ -365,18 +365,29 @@ async def get_watchlist():
     return JSONResponse({**watchlist_mod.current.to_dict(), "file": watchlist_mod.default_path()})
 
 
+_watchlist_lock = asyncio.Lock()
+_watchlist_applied: Optional[tuple] = None          # (body, id of the Watchlist it produced): debounces identical repeats
+
+
 @app.put("/api/watchlist", dependencies=[Depends(require_write_access)])
 async def put_watchlist(request: Request):
     """Replace the watchlist: {"tickers": [...], "companies": [{"name", "ticker", "aliases"}], "themes": [{"name", "keywords"}]}."""
+    global _watchlist_applied
     raw = await request.body()
     if len(raw) > 262_144:
         raise HTTPException(status_code=413, detail="Body too large")
-    try:
-        wl = watchlist_mod.Watchlist.from_dict(json.loads(raw or b"{}"))
-    except (ValueError, TypeError, KeyError) as e:
-        raise HTTPException(status_code=422, detail=str(e) or "invalid watchlist")
-    path = wl.save()
-    watchlist_mod.set_current(wl)
+    async with _watchlist_lock:                      # one rebuild at a time
+        current = watchlist_mod.current
+        if _watchlist_applied == (raw, id(current)):
+            return JSONResponse({**current.to_dict(), "file": watchlist_mod.default_path()})     # same body again: nothing to recompile
+        try:
+            # Building compiles every matcher regex (up to 500 entries): not on the event loop.
+            wl = await asyncio.to_thread(lambda: watchlist_mod.Watchlist.from_dict(json.loads(raw or b"{}")))
+        except (ValueError, TypeError, KeyError) as e:
+            raise HTTPException(status_code=422, detail=str(e) or "invalid watchlist")
+        path = await asyncio.to_thread(wl.save)
+        watchlist_mod.set_current(wl)
+        _watchlist_applied = (raw, id(wl))
     return JSONResponse({**wl.to_dict(), "file": path})
 
 
@@ -1016,7 +1027,11 @@ async def _startup():
     except ValueError as e:
         logger.error(f"Briefing disabled: {e}")
     subscriber_api.state.db_getter = lambda: get_db()
-    watchlist_mod.set_current(watchlist_mod.Watchlist.load())
+    try:
+        await subscriber_api.state.ensure_store()          # opens SQLite and creates the schema off the event loop
+    except Exception as e:
+        logger.warning(f"Subscriber key store not opened at startup: {e}")
+    watchlist_mod.set_current(await asyncio.to_thread(watchlist_mod.Watchlist.load))
     if filings.filings_enabled():
         _spawn(filings.get_ticker_map().run(), 'sec_ticker_map')                 # CIK -> ticker for 8-K headlines
     logger.info(f"✓ Watchlist: {len(watchlist_mod.current.tickers)} tickers, {len(watchlist_mod.current.companies)} companies, "

@@ -481,3 +481,38 @@ async def test_filings_status_endpoint(client, tmap):
     _, remote, _ = client
     body = (await remote.get("/api/filings/status")).json()
     assert body["enabled"] is True and body["ticker_map"]["companies"] == 4
+
+
+async def test_watchlist_compile_runs_off_the_event_loop_and_repeats_are_debounced(client, monkeypatch):
+    import threading
+    local, _, _ = client
+    seen = []
+    real = watchlist.Watchlist.from_dict.__func__
+
+    def spy(cls, d):
+        seen.append(threading.current_thread() is threading.main_thread())
+        return real(cls, d)
+
+    monkeypatch.setattr(watchlist.Watchlist, "from_dict", classmethod(spy))
+    assert (await local.put("/api/watchlist", json=WL)).status_code == 200
+    assert (await local.put("/api/watchlist", json=WL)).status_code == 200            # identical body: not rebuilt
+    assert seen == [False]                                                           # one build, in a worker thread
+
+
+async def test_key_store_opens_in_a_worker_thread(tmp_path, monkeypatch):
+    import threading
+    import trading_config
+    where = []
+    real = subs.KeyStore
+
+    class Spy(real):
+        def __init__(self, *a, **k):
+            where.append(threading.current_thread() is threading.main_thread())
+            super().__init__(*a, **k)
+
+    monkeypatch.setattr(subs, "KeyStore", Spy)
+    monkeypatch.setattr(trading_config, "DB_PATH", str(tmp_path / "k.db"))
+    state = api.ApiState()
+    store = await state.ensure_store()
+    assert where == [False] and state.store is store
+    store.close()

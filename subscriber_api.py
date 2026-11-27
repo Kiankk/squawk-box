@@ -118,6 +118,13 @@ class ApiState:
             self._store = subs.KeyStore(cfg.DB_PATH)
         return self._store
 
+    async def ensure_store(self) -> subs.KeyStore:
+        """Open the key store in a worker thread (connect + schema) so the first request does not block the loop."""
+        if self._store is None:
+            import trading_config as cfg
+            self._store = await asyncio.to_thread(subs.KeyStore, cfg.DB_PATH)
+        return self._store
+
     @store.setter
     def store(self, value: Optional[subs.KeyStore]) -> None:
         self._store = value
