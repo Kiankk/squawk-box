@@ -761,3 +761,28 @@ async def test_concurrent_streams_cannot_exceed_max_streams(env):
     ok = next(r for r in results if not isinstance(r, int))
     await ok.background()                                            # cleanup after the response ends frees the slot
     assert api.state.streams[sub.key_id] == 0
+
+
+async def test_put_webhook_merges_into_existing_filters_and_notifies(env):
+    pro, sub = env.store.create("p", "pro")
+    h = bearer(pro)
+    calls = []
+
+    async def changed():
+        calls.append(1)
+    api.state.on_watchlist_change = changed
+    try:
+        assert (await env.client.put("/api/v1/watchlist", headers=h, json={"terms": ["AAPL", "Federal Reserve"]})).status_code == 200
+        assert len(calls) == 1
+        r = await env.client.put("/api/v1/webhook", headers=h, json={"url": "https://hooks.example.com/x", "min_confidence": 0.7})
+        assert r.json()["filters"] == {"min_confidence": 0.7, "watchlist": ["AAPL", "Federal Reserve"]}      # watchlist kept
+        assert env.store.get(sub.key_id).filters == {"min_confidence": 0.7, "watchlist": ["AAPL", "Federal Reserve"]}
+        assert len(calls) == 1                                                                              # not mentioned: no notification
+        r = await env.client.put("/api/v1/webhook", headers=h, json={"url": "https://hooks.example.com/x", "categories": ["FED_SPEAK"]})
+        assert r.json()["filters"] == {"min_confidence": 0.7, "categories": ["FED_SPEAK"], "watchlist": ["AAPL", "Federal Reserve"]}
+        r = await env.client.put("/api/v1/webhook", headers=h, json={"url": "https://hooks.example.com/x", "watchlist": ["NVDA"]})
+        assert r.json()["filters"]["watchlist"] == ["NVDA"] and len(calls) == 2
+        r = await env.client.put("/api/v1/webhook", headers=h, json={"url": "https://hooks.example.com/x", "categories": []})
+        assert "categories" not in r.json()["filters"] and r.json()["filters"]["min_confidence"] == 0.7
+    finally:
+        api.state.on_watchlist_change = None

@@ -97,6 +97,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`PUT /api/v1/webhook` wiped the watchlist.** It replaced all filters, silently dropping a watchlist set earlier. It now merges: filters
+  the request does not mention are kept, an empty value clears one, and a changed watchlist calls the watchlist-change hook.
 - **Fast-path card task leak.** `_card_fast` kept an entry for every headline that never reached the slow path. Entries now remove
   themselves through a done callback, are swept after a TTL, and are dropped where the trading dispatcher skips a headline.
 - **Track record clock and sample size.** Prices are now measured from the card's publish time (the card event's `ts_ms`) rather than

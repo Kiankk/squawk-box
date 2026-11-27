@@ -358,7 +358,8 @@ async def get_webhook(sub: subs.Subscriber = Depends(authed)):
 async def put_webhook(request: Request, sub: subs.Subscriber = Depends(authed)):
     """
     Set the webhook: {"url": "https://...", "min_confidence": 0.7, "categories": [...], "assets": [...], "watchlist": [...],
-    "rotate_secret": false}. The signing secret is returned once, when it is generated.
+    "rotate_secret": false}. Filters you leave out are kept (the watchlist included); send an empty value to clear one. The
+    signing secret is returned once, when it is generated.
     """
     if not sub.webhooks_allowed:
         raise HTTPException(status_code=403, detail="Your plan does not include webhooks")
@@ -374,8 +375,14 @@ async def put_webhook(request: Request, sub: subs.Subscriber = Depends(authed)):
         filters = subs.clean_filters(body)
     except (ValueError, TypeError) as e:
         raise HTTPException(status_code=422, detail=str(e) or "invalid body")
+    # Merge, do not replace: a filter the request does not mention (the watchlist, above all) is kept; one it mentions
+    # with an empty value ("categories": []) is cleared.
+    sent = {k for k in ("min_confidence", "categories", "assets", "watchlist") if k in body}
+    filters = {**{k: v for k, v in sub.filters.items() if k not in sent}, **filters}
     secret = await asyncio.to_thread(state.store.set_webhook, sub.key_id, url, filters,
                                      rotate_secret=bool(body.get("rotate_secret")))
+    if "watchlist" in sent and state.on_watchlist_change is not None:
+        await state.on_watchlist_change()
     out = {"url": url, "filters": filters}
     if secret:
         out["secret"] = secret

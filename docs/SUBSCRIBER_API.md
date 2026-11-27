@@ -111,7 +111,8 @@ PUT /api/v1/webhook
 
 * **Filters** (all optional, all must pass): minimum confidence; categories; assets (any leg); watchlist (any term: a ticker
   such as `AAPL` or `$AAPL` matching a `TICKER:AAPL` leg, or a name that appears as whole words in the headline or thesis).
-  They apply on top of the key's entitlement. `GET /api/v1/webhook` shows the filters and the last deliveries.
+  A filter the request leaves out keeps its current value (including the watchlist set with `PUT /api/v1/watchlist`); send an empty
+  value (`"categories": []`) to clear one. They apply on top of the key's entitlement. `GET /api/v1/webhook` shows the filters and the last deliveries.
 * **URL rules.** `https` only, no credentials in the URL, and only globally routable addresses: private, loopback, link-local,
   carrier-grade NAT (`100.64.0.0/10`), IPv4-mapped/6to4/NAT64 forms of those, multicast and reserved ranges are refused. The URL is
   checked again at every delivery, and the name is resolved once per connection: every address must be public and the connection goes to
