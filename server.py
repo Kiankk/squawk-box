@@ -51,7 +51,7 @@ logger = logging.getLogger("squawkbox")
 #  FastAPI App
 # ═══════════════════════════════════════════════════════════════
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 # Background tasks started by the lifespan handler (cancelled on shutdown)
 _tasks: List[asyncio.Task] = []

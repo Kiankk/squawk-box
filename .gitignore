@@ -40,3 +40,9 @@ static/audio/
 # Env variants (keep the example)
 .env.*
 !.env.example
+
+# Backtest output
+backtest_out/
+
+# Docker / local data
+/data/

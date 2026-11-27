@@ -1,0 +1,48 @@
+# Squawk Box: app, plus an optional local Ollama LLM.
+#
+#   docker compose up -d --build                 # app only (point OLLAMA_URL / LLM_* at your own LLM)
+#   docker compose --profile ollama up -d --build  # app + bundled Ollama
+#   docker compose exec ollama ollama pull deepseek-r1:14b   # first run: download the model
+#
+# Configuration comes from .env (copy .env.example). Paper trading is the default.
+
+services:
+  squawkbox:
+    build: .
+    image: squawkbox:local
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Reach the bundled Ollama by service name when it is enabled; override in .env to use another LLM.
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      SQUAWK_DB_PATH: /data/trading.db
+      SQUAWK_HOST: 0.0.0.0
+      # Origins the browser may call from (the dashboard is served by this container).
+      SQUAWK_CORS_ORIGINS: ${SQUAWK_CORS_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
+    ports:
+      - "${SQUAWK_PORT:-8000}:8000"
+    volumes:
+      - squawk-data:/data
+    restart: unless-stopped
+    # Set SQUAWK_API_KEY in .env: requests through the published port are not "localhost" to the app,
+    # so the trading controls need the key (the dashboard asks for it once).
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    volumes:
+      - ollama-models:/root/.ollama
+    restart: unless-stopped
+    # GPU: uncomment on a host with the NVIDIA container toolkit.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+volumes:
+  squawk-data:
+  ollama-models:

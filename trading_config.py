@@ -180,11 +180,12 @@ def trading_mode() -> str:
 #  Database
 # ═══════════════════════════════════════════════════════════════
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trading.db")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.getenv("SQUAWK_DB_PATH", "").strip() or os.path.join(_HERE, "trading.db")
 
 # ═══════════════════════════════════════════════════════════════
 #  Logging
 # ═══════════════════════════════════════════════════════════════
 
 LOG_TRADES_TO_FILE = True
-TRADE_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trades.log")
+TRADE_LOG_PATH = os.path.join(os.path.dirname(DB_PATH), "trades.log")
