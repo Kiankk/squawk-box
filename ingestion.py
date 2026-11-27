@@ -167,6 +167,7 @@ class SourceHealth:
     retry_after: float = 0.0             # server-requested minimum delay (429/503)
     throttle_level: int = 0              # raised by HTTP 429, multiplies the poll interval (polling.py)
     ok_streak: int = 0                   # consecutive successful polls since the last failure
+    bursting: bool = False               # polled at the burst interval around a scheduled release
     # conditional-GET validators (not exposed)
     etag: Optional[str] = field(default=None, repr=False)
     last_modified: Optional[str] = field(default=None, repr=False)
@@ -436,6 +437,9 @@ async def process_items(src: Source, items: List[FeedItem], analyze_fn: Callable
         elif first_poll:
             continue
 
+        for w in polling.burst_plan.mark_item(src.id, title):
+            logger.info(f"[{src.id}] release seen for '{w.label}' - ending burst polling")
+
         headline = build_headline(src, title, item.link, item.published, analyze_fn, fetched_ms)
         if headline is None:
             continue
@@ -508,15 +512,55 @@ async def poll_source_once(session: aiohttp.ClientSession, src: Source, analyze_
     return health
 
 
+_wakers: Dict[str, asyncio.Event] = {}      # source id -> event that cuts worker 0's sleep short (burst start)
+
+
+def wake_source(source_id: str) -> bool:
+    """Interrupt the sleep of a source's first poller so it can re-plan (a burst window just opened)."""
+    ev = _wakers.get(source_id)
+    if ev is None:
+        return False
+    ev.set()
+    return True
+
+
+async def _sleep_or_wake(delay: float, wake: Optional[asyncio.Event]):
+    if wake is None:
+        await asyncio.sleep(delay)
+        return
+    try:
+        await asyncio.wait_for(wake.wait(), delay)
+    except asyncio.TimeoutError:
+        pass
+    wake.clear()
+
+
+async def burst_watcher(plan: Optional[polling.BurstPlan] = None, max_sleep: float = 5.0):
+    """Wake the pollers of every source whose burst window has just opened."""
+    plan = plan or polling.burst_plan
+    while True:
+        for sid in plan.activate_due():
+            if wake_source(sid):
+                logger.info(f"[{sid}] burst polling started")
+        nxt = plan.next_change(plan._clock())
+        wait = max_sleep if nxt is None else max(0.05, min(max_sleep, nxt - plan._clock()))
+        await asyncio.sleep(wait)
+
+
 async def _source_loop(session: aiohttp.ClientSession, src: Source, analyze_fn: Callable,
-                       worker: int = 0, settings: Optional[polling.PollSettings] = None):
+                       worker: int = 0, settings: Optional[polling.PollSettings] = None,
+                       plan: Optional[polling.BurstPlan] = None):
     """
     One poller of `src`. Sources with `stagger` > 1 run several of these (worker 0..N-1), offset by
     interval/N, sharing one SourceHealth and therefore one set of ETag/Last-Modified validators.
     """
     settings = settings or polling.PollSettings.from_env()
+    plan = plan or polling.burst_plan
     health = get_health(src.id)
     first_poll = True
+    wake = None
+    if worker == 0:
+        wake = _wakers.setdefault(src.id, asyncio.Event())
     await asyncio.sleep(polling.start_offset(src, worker, settings))   # spread start-up load, set stagger phase
     while True:
         try:
@@ -527,14 +571,16 @@ async def _source_loop(session: aiohttp.ClientSession, src: Source, analyze_fn: 
             health.record_failure(f"unexpected: {e}")
         if health.consecutive_failures == 0:
             first_poll = False
-        delay = polling.next_delay(src, health, settings)
+        bursting = plan.active_for(src.id) is not None
+        delay = polling.next_delay(src, health, settings, bursting=bursting)
         health.next_poll_in = round(delay, 1)
+        health.bursting = bursting
         if health.consecutive_failures:
             logger.warning(
                 f"[{src.id}] failure #{health.consecutive_failures}: {health.last_error} "
                 f"- retry in {delay:.0f}s"
             )
-        await asyncio.sleep(delay)
+        await _sleep_or_wake(delay, wake)
 
 
 async def rss_ingester(analyze_fn: Callable, sources: Optional[List[Source]] = None):

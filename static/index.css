@@ -1190,6 +1190,14 @@ html, body {
 .hl-signal.sig-LONG { color: var(--accent-emerald); border-color: rgba(16,185,129,0.5); }
 .hl-signal.sig-SHORT { color: var(--accent-red); border-color: rgba(239,68,68,0.5); }
 .latency-panel { width: 460px; }
+.calendar-panel { width: 560px; }
+.cal-row { color: #cbd5e1; font-size: 11px; }
+.cal-ccy { flex: 0 0 34px; font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--accent-amber); }
+.cal-when, .cal-nums { flex: 0 0 auto; color: #64748b; font-family: 'JetBrains Mono', monospace; font-size: 10px; margin-left: auto; }
+.cal-nums { margin-left: 8px; }
+.cal-state { font-size: 9px; padding: 0 4px; border-radius: 3px; border: 1px solid rgba(148,163,184,0.35); color: #94a3b8; }
+.cal-active { color: var(--accent-red); border-color: rgba(239,68,68,0.5); }
+.cal-released { color: var(--accent-emerald); border-color: rgba(16,185,129,0.5); }
 .lat-row { color: #cbd5e1; font-family: 'JetBrains Mono', monospace; font-size: 10px; }
 .lat-row > span { flex: 0 0 60px; text-align: right; }
 .lat-row > .src-name { flex: 1 1 auto; text-align: left; }

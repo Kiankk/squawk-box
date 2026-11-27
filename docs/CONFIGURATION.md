@@ -72,6 +72,14 @@ read from the environment are edited in the file.
 | `SQUAWK_MAX_ITEM_AGE_MIN` | `180` | Feed items older than this are ignored. |
 | `SQUAWK_LATENCY_MAX_LAG_SEC` | `3600` | A source's published time older than this (relative to when we first saw the item) is treated as backlog, not detection latency, and gives no `detect_lag_ms`. |
 | `SQUAWK_LATENCY_RETENTION_HOURS` | `168` | How long latency rows are kept in SQLite (pruned at startup). |
+| `SQUAWK_CALENDAR` | `1` | `0` disables the economic calendar and release-time burst polling. |
+| `SQUAWK_CALENDAR_URL` | `https://nfs.faireconomy.media/ff_calendar_thisweek.json` | Calendar JSON (list of objects with `title`, `country` currency code, `date` ISO-8601, `impact`, `forecast`, `previous`). |
+| `SQUAWK_CALENDAR_REFRESH_SEC` | `900` | Minimum seconds between calendar requests (floor 300). Failures back off exponentially and `Retry-After` is honoured. |
+| `SQUAWK_CALENDAR_CURRENCIES` | `USD,EUR,GBP,JPY,CAD,AUD,NZD,CHF` | Currencies shown by `/api/calendar` and eligible for burst polling. |
+| `SQUAWK_CALENDAR_MIN_IMPACT` | `High` | Default minimum impact (`High`, `Medium`, `Low`) for `/api/calendar`. Burst polling is always high-impact only. |
+| `SQUAWK_BURST_LEAD_SEC` | `60` | Burst polling starts this many seconds before a scheduled high-impact release. |
+| `SQUAWK_BURST_TIMEOUT_SEC` | `120` | ...and stops this many seconds after the scheduled time if the release was not seen. |
+| `SQUAWK_BURST_INTERVAL_SEC` | `2` | Poll interval (floor 1) for the sources of an event while its burst window is open. 429 throttling and `Retry-After` still apply. |
 | `SQUAWK_FAST_LANE_MIN_RELIABILITY` | `0.95` | A headline whose source reliability is at or above this is a "fast lane" headline: flagged in the UI and alerted immediately, before the LLM. Everything is broadcast to the dashboard immediately regardless. |
 | `SQUAWK_FAST_TIER` | `1` | `0` switches the fast polling tier off: every source then polls at its normal `poll_interval` with a single poller. |
 | `SQUAWK_FAST_MIN_INTERVAL_SEC` | `3` | Floor (seconds, minimum 1) for any fast-tier poller, whatever the registry says. |

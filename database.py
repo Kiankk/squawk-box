@@ -131,6 +131,12 @@ class TradingDatabase:
                 PRIMARY KEY (story_id, source_id)
             );
 
+            CREATE TABLE IF NOT EXISTS kv_cache (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                saved_at REAL NOT NULL        -- epoch seconds
+            );
+
             CREATE INDEX IF NOT EXISTS idx_latency_seen ON headline_latency(first_seen_ms);
             CREATE INDEX IF NOT EXISTS idx_reports_seen ON story_reports(first_seen_ms);
             CREATE INDEX IF NOT EXISTS idx_signals_timestamp ON signals(timestamp);
@@ -371,6 +377,19 @@ class TradingDatabase:
             "avg_pnl": round(total_pnl / len(closed), 2),
         }
 
+
+    # ─── Small key/value cache (economic calendar) ────────────
+
+    async def kv_get(self, key: str):
+        """(saved_at epoch seconds, value) or None."""
+        cur = await self._db.execute("SELECT saved_at, value FROM kv_cache WHERE key = ?", (key,))
+        row = await cur.fetchone()
+        return (row["saved_at"], row["value"]) if row else None
+
+    async def kv_set(self, key: str, value: str, saved_at: float):
+        await self._db.execute("INSERT OR REPLACE INTO kv_cache (key, value, saved_at) VALUES (?, ?, ?)",
+                               (key, value, saved_at))
+        await self._db.commit()
 
     # ─── Latency instrumentation ──────────────────────────────
 

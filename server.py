@@ -27,7 +27,9 @@ from ingestion import (
     Headline, headline_queue, trading_queue, confirmation_queue,
     rss_ingester, sources_snapshot,
 )
+import econ_calendar
 import latency
+import polling
 from filters import analyze_headline_ex
 from tts_engine import synthesize_headline
 from llm_engine import get_llm_engine
@@ -202,6 +204,20 @@ async def get_latency(window_min: float = 1440.0):
     """
     window_min = max(1.0, min(10080.0, window_min))
     return JSONResponse(latency.tracker.stats(window_sec=window_min * 60.0))
+
+
+@app.get("/api/calendar")
+async def get_calendar_events(hours: float = 72.0, impact: Optional[str] = None, currencies: Optional[str] = None):
+    """
+    Upcoming economic releases from the free weekly calendar, plus fetch status and the burst-polling
+    schedule. `impact` is high|medium|low (default SQUAWK_CALENDAR_MIN_IMPACT), `currencies` a comma list
+    (default SQUAWK_CALENDAR_CURRENCIES), `hours` the look-ahead (1-168).
+    """
+    if impact is not None and impact.strip().lower() not in econ_calendar.IMPACT_RANK:
+        raise HTTPException(status_code=422, detail="impact must be one of: high, medium, low")
+    ccys = tuple(c.strip().upper() for c in currencies.split(",") if c.strip()) if currencies else None
+    return JSONResponse(econ_calendar.get_calendar().snapshot(
+        hours=max(1.0, min(168.0, hours)), min_impact=impact, currencies=ccys))
 
 
 @app.get("/api/health")
@@ -712,6 +728,15 @@ async def _startup():
     restored = await latency.load(db)
     _spawn(latency.flusher(db), 'latency_flusher')                   # write-behind persistence
     logger.info(f"✓ Latency stats restored: {restored} rows")
+    if econ_calendar.calendar_enabled():
+        from ingestion import burst_watcher
+        service = econ_calendar.get_calendar()
+        await service.attach_store(db)
+        _spawn(service.run(), 'calendar')                                # weekly calendar + burst schedule
+        _spawn(burst_watcher(polling.burst_plan), 'burst_watcher')       # wakes pollers when a window opens
+        logger.info(f"✓ Economic calendar: {service.status.events} cached events")
+    else:
+        logger.info("Economic calendar: disabled (SQUAWK_CALENDAR=0)")
     _spawn(dispatcher(), 'dispatcher')                              # Headlines → UI
     _spawn(confirmation_dispatcher(), 'confirmation_dispatcher')                 # Cross-source confirmations → UI
     _spawn(rss_ingester(analyze_headline_ex), 'rss_ingester')            # All registry sources

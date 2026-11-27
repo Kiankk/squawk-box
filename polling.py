@@ -22,8 +22,9 @@ SQUAWK_DISABLED_SOURCES if in doubt.
 
 import os
 import random
+import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 MAX_BACKOFF_SEC = 900.0
 MAX_THROTTLE_LEVEL = 4
@@ -42,12 +43,14 @@ def _env_float(name: str, default: float, minimum: float) -> float:
 class PollSettings:
     fast_enabled: bool = True
     fast_min_interval: float = 3.0       # floor for any fast-tier poller
+    burst_interval: float = 2.0          # interval while a scheduled release is imminent (see BurstPlan)
 
     @classmethod
     def from_env(cls) -> "PollSettings":
         return cls(
             fast_enabled=os.getenv("SQUAWK_FAST_TIER", "1").strip().lower() not in ("0", "false", "no", "off"),
             fast_min_interval=_env_float("SQUAWK_FAST_MIN_INTERVAL_SEC", 3.0, 1.0),
+            burst_interval=_env_float("SQUAWK_BURST_INTERVAL_SEC", 2.0, 1.0),
         )
 
 
@@ -68,17 +71,23 @@ def compute_backoff(poll_interval: float, consecutive_failures: int,
     return float(min(max_backoff, poll_interval * (2 ** min(consecutive_failures, 16))))
 
 
-def base_interval(src, settings: PollSettings) -> float:
+def base_interval(src, settings: PollSettings, bursting: bool = False) -> float:
     """The poll interval for one poller of `src` before throttle, backoff and jitter."""
+    if bursting:
+        return max(settings.burst_interval, 1.0)
     if settings.fast_enabled and getattr(src, "tier", "normal") == "fast" and getattr(src, "fast_interval", None):
         return max(float(src.fast_interval), settings.fast_min_interval)
     return float(src.poll_interval)
 
 
-def next_delay(src, health, settings: PollSettings, rng: Optional[random.Random] = None) -> float:
-    """Seconds this poller should sleep before polling `src` again."""
+def next_delay(src, health, settings: PollSettings, rng: Optional[random.Random] = None,
+               bursting: bool = False) -> float:
+    """
+    Seconds this poller should sleep before polling `src` again. `bursting` swaps in the burst interval
+    (a scheduled release is imminent); 429 throttling, failure backoff, jitter and Retry-After still apply.
+    """
     rng = rng or random
-    interval = base_interval(src, settings)
+    interval = base_interval(src, settings, bursting)
     level = min(getattr(health, "throttle_level", 0), MAX_THROTTLE_LEVEL)
     if level:
         interval = max(interval * (2 ** level), float(src.poll_interval))   # throttled: never faster than normal
@@ -106,3 +115,115 @@ def start_offset(src, worker: int, settings: PollSettings, rng: Optional[random.
     stagger = pollers_for(src, settings)
     phase = worker * interval / stagger
     return phase + rng.uniform(0.0, min(2.0, interval / (4 * stagger)))
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Burst polling around scheduled releases
+# ═══════════════════════════════════════════════════════════════
+
+@dataclass(frozen=True)
+class BurstTarget:
+    """A source to poll fast for one event. `terms` (lower-case) must appear in a new item's title for it to
+    count as the release; an empty tuple means any new item from this source counts."""
+    source_id: str
+    terms: Tuple[str, ...] = ()
+
+
+@dataclass
+class BurstWindow:
+    event_id: str
+    label: str
+    start: float                       # epoch seconds: scheduled time minus the lead
+    end: float                         # epoch seconds: scheduled time plus the timeout
+    targets: Tuple[BurstTarget, ...]
+    released_at: Optional[float] = None
+    released_by: Optional[str] = None  # source id whose item ended the burst
+    activated: bool = False
+
+    def is_active(self, now: float) -> bool:
+        return self.released_at is None and self.start <= now < self.end
+
+    def to_dict(self, now: float) -> dict:
+        state = ("released" if self.released_at is not None else
+                 "active" if self.is_active(now) else "pending" if now < self.start else "timed_out")
+        return {"event_id": self.event_id, "label": self.label, "state": state,
+                "sources": [t.source_id for t in self.targets], "released_by": self.released_by,
+                "start": self.start, "end": self.end}
+
+
+class BurstPlan:
+    """
+    Which sources should be polled at the burst interval right now.
+
+    A window opens `lead` seconds before a scheduled release and closes when a matching new item is seen
+    on one of its target sources ("release seen") or `timeout` seconds after the scheduled time, whichever
+    comes first. Pure state machine over an injectable wall clock; the calendar feeds it windows.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.time):
+        self._clock = clock
+        self.windows: Dict[str, BurstWindow] = {}
+
+    def set_windows(self, windows: List[BurstWindow]):
+        """Replace the schedule, keeping released/activated state of windows that are still scheduled."""
+        now = self._clock()
+        merged: Dict[str, BurstWindow] = {}
+        for w in windows:
+            old = self.windows.get(w.event_id)
+            if old is not None:
+                w.released_at, w.released_by, w.activated = old.released_at, old.released_by, old.activated
+            if w.end >= now - 3600:                      # forget windows that ended over an hour ago
+                merged[w.event_id] = w
+        self.windows = merged
+
+    def active_for(self, source_id: str, now: Optional[float] = None) -> Optional[BurstWindow]:
+        now = self._clock() if now is None else now
+        for w in self.windows.values():
+            if w.is_active(now) and any(t.source_id == source_id for t in w.targets):
+                return w
+        return None
+
+    def active_sources(self, now: Optional[float] = None) -> set:
+        now = self._clock() if now is None else now
+        return {t.source_id for w in self.windows.values() if w.is_active(now) for t in w.targets}
+
+    def activate_due(self, now: Optional[float] = None) -> List[str]:
+        """Source ids whose window opened since the last call (so their pollers can be woken)."""
+        now = self._clock() if now is None else now
+        out: List[str] = []
+        for w in self.windows.values():
+            if w.is_active(now) and not w.activated:
+                w.activated = True
+                out.extend(t.source_id for t in w.targets)
+        return out
+
+    def mark_item(self, source_id: str, title: str, now: Optional[float] = None) -> List[BurstWindow]:
+        """A new item arrived on `source_id`. Ends every active window it satisfies and returns them."""
+        now = self._clock() if now is None else now
+        low = (title or "").lower()
+        released = []
+        for w in self.windows.values():
+            if not w.is_active(now):
+                continue
+            for t in w.targets:
+                if t.source_id == source_id and (not t.terms or any(term in low for term in t.terms)):
+                    w.released_at, w.released_by = now, source_id
+                    released.append(w)
+                    break
+        return released
+
+    def next_change(self, now: Optional[float] = None) -> Optional[float]:
+        """Epoch seconds of the next window start or end, or None when nothing is scheduled."""
+        now = self._clock() if now is None else now
+        times = []
+        for w in self.windows.values():
+            if w.released_at is not None:
+                continue
+            if w.start > now:
+                times.append(w.start)
+            elif w.end > now:
+                times.append(w.end)
+        return min(times) if times else None
+
+
+burst_plan = BurstPlan()

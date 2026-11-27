@@ -51,6 +51,9 @@ const dom = {
     latencyBtn:    document.getElementById('latency-btn'),
     latencyText:   document.getElementById('latency-text'),
     latencyPanel:  document.getElementById('latency-panel'),
+    calendarBtn:   document.getElementById('calendar-btn'),
+    calendarText:  document.getElementById('calendar-text'),
+    calendarPanel: document.getElementById('calendar-panel'),
     // Stats
     statFinjuice:  document.getElementById('stat-finjuice'),
     statRss:       document.getElementById('stat-rss'),
@@ -102,6 +105,8 @@ dom.gateBtn.addEventListener('click', () => {
         setInterval(fetchSourceHealth, 30000);
         fetchLatency();
         setInterval(fetchLatency, 30000);
+        fetchCalendar();
+        setInterval(fetchCalendar, 15000);
     }, 400);
 });
 
@@ -1006,6 +1011,64 @@ function renderLatency(data) {
 
 if (dom.latencyBtn) {
     dom.latencyBtn.addEventListener('click', () => dom.latencyPanel.classList.toggle('hidden'));
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+//  ECONOMIC CALENDAR (upcoming high-impact releases, burst polling state)
+// ═══════════════════════════════════════════════════════════════
+
+function fmtCountdown(sec) {
+    const a = Math.abs(sec);
+    const text = a >= 3600 ? `${Math.floor(a / 3600)}h ${Math.floor((a % 3600) / 60)}m`
+               : a >= 60 ? `${Math.floor(a / 60)}m ${a % 60}s` : `${a}s`;
+    return sec < 0 ? `${text} ago` : `in ${text}`;
+}
+
+async function fetchCalendar() {
+    try {
+        const resp = await fetch('/api/calendar?hours=48');
+        if (!resp.ok) return;
+        renderCalendar(await resp.json());
+    } catch (e) {
+        console.warn('Fetch calendar failed:', e);
+    }
+}
+
+function renderCalendar(data) {
+    if (!dom.calendarBtn) return;
+    const activeBurst = (data.burst.windows || []).find(w => w.state === 'active');
+    const next = data.events.find(e => e.seconds_until >= -60);
+    if (activeBurst) {
+        dom.calendarText.textContent = `BURST ${activeBurst.label}`;
+        dom.calendarBtn.className = 'src-health-btn bad';
+    } else if (next) {
+        dom.calendarText.textContent = `${next.country} ${next.title} ${fmtCountdown(next.seconds_until)}`;
+        dom.calendarBtn.className = 'src-health-btn ' + (next.seconds_until < 900 ? 'warn' : 'good');
+    } else {
+        dom.calendarText.textContent = data.status.stale ? 'CALENDAR stale' : 'CALENDAR none';
+        dom.calendarBtn.className = 'src-health-btn' + (data.status.stale ? ' warn' : '');
+    }
+
+    const rows = data.events.map(e => {
+        const live = (data.burst.windows || []).find(w => w.event_id === e.id);
+        const state = live ? ` <span class="cal-state cal-${live.state}">${live.state.replace('_', ' ')}</span>` : '';
+        const when = new Date(e.time_utc).toLocaleString('en-US', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+        return `<div class="src-row cal-row"><span class="cal-ccy">${escapeHtml(e.country)}</span>` +
+               `<span class="src-name" title="${escapeHtml((e.burst_sources || []).join(', '))}">${escapeHtml(e.title)}${state}</span>` +
+               `<span class="cal-when">${escapeHtml(when)} (${fmtCountdown(e.seconds_until)})</span>` +
+               `<span class="cal-nums">f ${escapeHtml(e.forecast || '-')} / p ${escapeHtml(e.previous || '-')}</span></div>`;
+    }).join('');
+    const st = data.status;
+    const note = `<div class="src-row lat-note">${data.min_impact}-impact, ${data.currencies.join('/')}. Forecast and previous only: ` +
+                 `the free calendar does not publish actuals. Burst polling starts ${data.burst.lead_sec}s before a release and ends when it is seen ` +
+                 `or ${data.burst.timeout_sec}s after. Calendar ${st.last_status === null ? 'not fetched yet' : 'fetched ' + (st.last_fetch_age_sec ?? '?') + 's ago'}` +
+                 `${st.last_error ? ' (' + escapeHtml(st.last_error) + ')' : ''}.</div>`;
+    dom.calendarPanel.innerHTML = (rows || '<div class="src-row">No upcoming events</div>') + note;
+}
+
+if (dom.calendarBtn) {
+    dom.calendarBtn.addEventListener('click', () => dom.calendarPanel.classList.toggle('hidden'));
 }
 
 

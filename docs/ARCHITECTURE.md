@@ -74,6 +74,7 @@ flowchart LR
 |---|---|
 | `sources.py` | Registry of feeds: id, URL, poll interval, reliability (0-1), category hint. Individual sources can be disabled with `SQUAWK_DISABLED_SOURCES`. |
 | `ingestion.py` | Polls each source on its own loop with conditional GET, exponential backoff and per-source health (`/api/sources`). Emits `Headline` objects. |
+| `econ_calendar.py` | Weekly economic calendar: rate-limited fetch, cache, event-to-source mapping and the burst-polling schedule. |
 | `polling.py` | Adaptive poll scheduling: fast tier, staggered pollers, jitter, backoff, `Retry-After`, 429 throttle level. Pure functions with an injectable RNG. |
 | `dedup.py` | Cross-source fuzzy matching. A headline reported by several outlets is emitted once and gains `confirmations`, `confirmation_sources` and a noisy-OR `combined_reliability`. |
 | `filters.py` | Keyword/regex categories (Fed, macro, geo, crypto, ...), a noise gate for listicles and opinion, a negation-aware sentiment score and a 0-100 impact score. |
@@ -89,6 +90,32 @@ flowchart LR
 | `price_feed.py` | Live prices (Binance public API for crypto, Yahoo for the rest) for the paper executor. |
 | `backtest/` | Offline replay engine, metrics, report writers, exporter. See [BACKTESTING.md](BACKTESTING.md). |
 | `squawkbox/` | CLI: `run`, `doctor`, `backtest`, `export`, `healthcheck`, `version`. |
+
+## Economic calendar and release bursts
+
+`econ_calendar.CalendarService` downloads the free weekly calendar JSON at most once per `SQUAWK_CALENDAR_REFRESH_SEC`
+(floor 5 minutes; ETag conditional GET; exponential backoff; `Retry-After`; the last good copy is kept in memory and in
+SQLite). The feed has `title`, `country` (a currency code), `date`, `impact`, `forecast` and `previous`; it has **no
+`actual`**, so it announces a release but never reports the number. Only the current week is published (the next-week file
+returns 404), so Sunday-evening events appear after the weekly rollover.
+
+For every high-impact event of a tracked currency whose title matches a rule (CPI, PPI, jobs, retail sales, GDP, PCE,
+ISM, jobless claims, EIA crude, FOMC/Fed speakers, ECB, BoE, BoJ) the service opens a **burst window** in
+`polling.BurstPlan`:
+
+```
+ T-60 s ------------------ T (scheduled) ------------------ T+120 s
+   |  burst polling at SQUAWK_BURST_INTERVAL_SEC (2 s)  ...  |
+   +--> ends early as soon as a new item whose title matches the release terms appears on a target source
+```
+
+Targets are the matching official feeds (e.g. `bls_cpi`, `bls_empsit`, `census_indicators`, `fed_monetary`, `ecb_press`,
+`boe_news`, `boj_whatsnew`, `eia_press`) plus the fast squawk feeds `finjuice` and `investinglive`. Dedicated feeds
+(BLS CPI/employment, Fed monetary, speeches) end the burst on any new item; shared feeds need a title match, because
+otherwise an unrelated press release would end it. Events with no matching rule get no burst (without terms there is no way
+to know when to stop). Releases with no official feed in the registry (jobless claims, GDP, PCE, ISM) are burst on the
+two squawk feeds only. When a window opens the watcher wakes the source's first poller so a source sleeping on a 120 s
+interval does not miss the start. Bursts can still be slowed: 429 throttling and `Retry-After` apply during a window, and a 2 s interval against a host may be refused, so check each host's terms.
 
 ## Fast path and slow path
 

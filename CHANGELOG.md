@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Economic calendar and release-time burst polling.** `econ_calendar.py` fetches the free weekly calendar
+  (`nfs.faireconomy.media/ff_calendar_thisweek.json`, verified live: HTTP 200, fields `title/country/date/impact/forecast/previous`,
+  no `actual`) with ETag conditional GET, a 15 minute default refresh (floor 5 minutes), backoff, `Retry-After`, serving the last
+  good copy and a SQLite cache that survives restarts. `GET /api/calendar` and a dashboard panel list upcoming events.
+  For each high-impact event of a tracked currency that maps to known sources (BLS CPI/PPI/jobs, Census retail sales,
+  Fed, ECB, BoE, BoJ, EIA crude, plus FinancialJuice and investingLive), those sources are polled every
+  `SQUAWK_BURST_INTERVAL_SEC` from `SQUAWK_BURST_LEAD_SEC` before the scheduled time until a matching item is seen or
+  `SQUAWK_BURST_TIMEOUT_SEC` after it, then return to normal. (Module is `econ_calendar` because a top-level `calendar.py`
+  would shadow the standard library module.)
+
 - **Immediate fast-lane publishing.** Headlines are stored, broadcast over the WebSocket and (for sources at or above
   `SQUAWK_FAST_LANE_MIN_RELIABILITY`, default 0.95, and priority at or above `NOTIFY_MIN_PRIORITY`) sent to the alert
   webhooks the instant they are classified, before the LLM runs. The LLM or rules signal follows as a `headline_update`
