@@ -110,7 +110,7 @@ The impact playbook that drives the rules path lives in `squawkbox/data/macro_pl
 |---|---|---|
 | `SQUAWK_BRIEFING` | `0` | `1` sends the briefing through the alert channels (Discord, Slack, Telegram bot) on the schedule below. `python -m squawkbox briefing` and `GET /api/briefing` work regardless. |
 | `SQUAWK_BRIEFING_TIME` | `07:30` | Local time (`HH:MM`) in `SQUAWK_BRIEFING_TZ`. |
-| `SQUAWK_BRIEFING_TZ` | `America/New_York` | IANA time zone of the schedule and of "yesterday" in the track-record section. Needs the `tzdata` package on Windows (a dependency). |
+| `SQUAWK_BRIEFING_TZ` | `America/New_York` | IANA time zone of the schedule and of "yesterday" (the previous weekday) in the track-record section. Needs the `tzdata` package on Windows (a dependency). |
 | `SQUAWK_BRIEFING_DAYS` | `mon,tue,wed,thu,fri` | Days it is sent: names or ranges such as `mon-fri` or `sun,mon-thu`. |
 | `SQUAWK_BRIEFING_LOOKBACK_HOURS` | `16` | How far back the top-cards section looks (1-72). |
 | `SQUAWK_BRIEFING_TOP` | `10` | How many cards the top-cards section shows (1-50). |

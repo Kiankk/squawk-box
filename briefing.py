@@ -23,7 +23,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, time as dtime, timedelta
+from datetime import date, datetime, time as dtime, timedelta
 from typing import Awaitable, Callable, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -133,6 +133,14 @@ def _horizon_row(stats: dict) -> dict:
             "flag": stats["flag"]}
 
 
+def previous_weekday(day: date) -> date:
+    """The weekday before `day`: Tuesday -> Monday, Monday (or the weekend) -> Friday. Markets are shut on the weekend."""
+    d = day - timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
 async def build(db, cfg: BriefingConfig, now: Optional[float] = None, calendar=None, top: Optional[int] = None,
                 lookback_hours: Optional[float] = None) -> dict:
     """The briefing data. `calendar` is an econ_calendar.CalendarService (its cached events are used, nothing is fetched here)."""
@@ -157,8 +165,9 @@ async def build(db, cfg: BriefingConfig, now: Optional[float] = None, calendar=N
                            "impact": e.impact, "forecast": e.forecast, "previous": e.previous} for e in events]}
 
     local_now = _local(now * 1000.0, zone)
-    y_start = datetime.combine(local_now.date() - timedelta(days=1), dtime(0, 0), tzinfo=zone)
-    y_end = datetime.combine(local_now.date(), dtime(0, 0), tzinfo=zone)
+    y_day = previous_weekday(local_now.date())
+    y_start = datetime.combine(y_day, dtime(0, 0), tzinfo=zone)
+    y_end = datetime.combine(y_day + timedelta(days=1), dtime(0, 0), tzinfo=zone)
     y_rows = await db.track_sample_rows(y_start.timestamp() * 1000.0, True, y_end.timestamp() * 1000.0)
     y_cov = await db.track_coverage(y_start.timestamp() * 1000.0, y_end.timestamp() * 1000.0)
     y_report = tr.build_report(y_rows, y_cov, True, y_start.timestamp() * 1000.0, now * 1000.0, y_end.timestamp() * 1000.0)
@@ -334,9 +343,28 @@ class BriefingScheduler:
         await db.kv_set(KV_LAST_SENT, key_day, self._clock())
         return True
 
+    async def catch_up(self) -> bool:
+        """
+        A process that starts after today's scheduled time (a deploy or a crash at 06:55 with the briefing due at 07:00) would
+        otherwise wait for tomorrow. If today is a briefing day, the time has passed and nothing was sent for today, send it now.
+        """
+        zone = get_zone(self.cfg.tz)
+        now = datetime.fromtimestamp(self._clock(), tz=zone)
+        scheduled = datetime.combine(now.date(), self.cfg.at, tzinfo=zone)
+        if DAYS[scheduled.weekday()] not in self.cfg.days or now < scheduled:
+            return False
+        return await self.run_once(scheduled)               # run_once is a no-op when today's date is already recorded
+
     async def run(self) -> None:
         zone = get_zone(self.cfg.tz)
         logger.info(f"Briefing scheduled {self.cfg.at.strftime('%H:%M')} {self.cfg.tz} on {','.join(self.cfg.days)}")
+        try:
+            if await self.catch_up():
+                logger.info("Briefing delivered (catch-up after a late start)")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"Briefing catch-up failed: {e}")
         while True:
             now = datetime.fromtimestamp(self._clock(), tz=zone)
             target = next_run(now, self.cfg)

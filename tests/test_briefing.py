@@ -189,6 +189,19 @@ async def test_yesterday_means_the_previous_local_calendar_day(db):
     assert tokyo["yesterday"]["date"] == "Thu 26 Nov 2026" and tokyo["yesterday"]["overall"]["1"]["n"] == 1   # only t3 falls inside
 
 
+async def test_yesterday_on_monday_is_the_previous_friday(db):
+    assert bf.previous_weekday(datetime(2026, 11, 30).date()).isoformat() == "2026-11-27"          # Monday -> Friday
+    assert bf.previous_weekday(datetime(2026, 11, 29).date()).isoformat() == "2026-11-27"          # Sunday -> Friday
+    assert bf.previous_weekday(datetime(2026, 12, 1).date()).isoformat() == "2026-11-30"           # Tuesday -> Monday
+    friday = datetime(2026, 11, 27, 10, 0, tzinfo=NY)
+    await db.track_register([{"card_id": "fri", "asset": "DXY", "direction": "UP", "signal_ms": ms(friday), "category": "FED_SPEAK",
+                              "source": "Fed", "origin": "rules", "confidence": 0.7, "conviction": "core", "status": "pending"}], [1])
+    await db.track_save_return("fri", "DXY", 1, "ok", 100.0, 1.0, 0.1)
+    monday = datetime(2026, 11, 30, 7, 30, tzinfo=NY)
+    b = await bf.build(db, cfg(), monday.timestamp())
+    assert b["yesterday"]["date"] == "Fri 27 Nov 2026" and b["yesterday"]["overall"]["1"]["n"] == 1
+
+
 # ─── rendering ────────────────────────────────────────────────────────
 
 async def test_markdown_and_html_contain_every_section_and_escape_html(db):
@@ -256,6 +269,29 @@ async def test_scheduler_sends_once_per_scheduled_day_and_retries_after_a_failur
     with pytest.raises(RuntimeError):
         await bad.run_once(NOW + timedelta(days=10))
     assert (await db.kv_get(bf.KV_LAST_SENT))[1] != (NOW + timedelta(days=10)).date().isoformat()          # not marked sent
+
+
+async def test_scheduler_catches_up_after_a_late_start_but_only_once(db):
+    await seed(db)
+    sent = []
+
+    async def deliver(md, data):
+        sent.append(md)
+
+    async def getter():
+        return db
+
+    early = datetime(2026, 11, 27, 6, 0, tzinfo=NY)                                       # before the 07:00 briefing
+    c = cfg(at=dtime(7, 0))
+    assert await bf.BriefingScheduler(getter, c, deliver, lambda: None, clock=lambda: early.timestamp()).catch_up() is False
+    assert sent == []
+    late = bf.BriefingScheduler(getter, c, deliver, lambda: None, clock=lambda: NOW_S)    # starts at 07:30: missed the slot
+    assert await late.catch_up() is True and len(sent) == 1
+    assert (await db.kv_get(bf.KV_LAST_SENT))[1] == "2026-11-27"                            # persisted
+    restarted = bf.BriefingScheduler(getter, c, deliver, lambda: None, clock=lambda: NOW_S + 60)
+    assert await restarted.catch_up() is False and len(sent) == 1                          # no second send after another restart
+    weekend = datetime(2026, 11, 28, 9, 0, tzinfo=NY)                                       # Saturday: not a briefing day
+    assert await bf.BriefingScheduler(getter, c, deliver, lambda: None, clock=lambda: weekend.timestamp()).catch_up() is False
 
 
 # ─── CLI and API ──────────────────────────────────────────────────────

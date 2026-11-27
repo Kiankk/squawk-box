@@ -97,6 +97,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Briefing "yesterday" and late starts.** On Monday (or a weekend) the track-record section now reports the previous weekday, Friday,
+  instead of an empty Sunday. A process that starts after the day's scheduled time with nothing sent for that day delivers the briefing
+  immediately (the last-sent date was already persisted, so it never sends twice).
 - **Event-loop stalls.** Rebuilding the watchlist (compiling up to 500 entries of regexes), loading it at startup and opening the
   subscriber key store (SQLite connect and schema) now run in worker threads, and an identical repeat of `PUT /api/watchlist` is not
   rebuilt.

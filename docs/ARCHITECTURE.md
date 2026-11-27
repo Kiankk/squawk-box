@@ -318,14 +318,14 @@ track record; `WATCH` legs are not tracked.
   Cards withdrawn since (retracted or contradicted) are listed separately.
 * **Upcoming high-impact calendar events** for the next 24 h, from `econ_calendar` (the cached weekly calendar; the CLI loads it from
   SQLite and `--fetch-calendar` refreshes it). A missing or stale (> 12 h) calendar is reported as such, not hidden.
-* **Yesterday's track record**: the previous calendar day in `SQUAWK_BRIEFING_TZ` ([00:00, 24:00) local), every horizon with sample size,
+* **Yesterday's track record**: the previous weekday in `SQUAWK_BRIEFING_TZ` (Monday reports Friday; [00:00, 24:00) local), every horizon with sample size,
   hit rate and interval, and the "insufficient data (<30)" flag, which one day of cards will almost always carry.
 
 `python -m squawkbox briefing [--format md|html|json] [--out FILE] [--send]` prints or writes it (`--send` queues the Markdown through
 the Discord, Slack and Telegram channels, split at paragraph breaks to fit their message limits); `GET /api/briefing` serves it.
 With `SQUAWK_BRIEFING=1` the server delivers it at `SQUAWK_BRIEFING_TIME` in `SQUAWK_BRIEFING_TZ` on `SQUAWK_BRIEFING_DAYS`.
 `BriefingScheduler` sleeps in 30 s steps toward the next local run time (`zoneinfo`, so 07:30 stays 07:30 across daylight saving) and records
-the last delivered day in the `kv_cache` table, so a restart neither repeats nor skips a day; a delivery that raises is not marked sent.
+the last delivered day in the `kv_cache` table, so a restart neither repeats nor skips a day (a process that starts after today's scheduled time, on a briefing day with nothing sent yet, sends it at once); a delivery that raises is not marked sent.
 All dynamic text in the HTML is escaped.
 
 ## Fast path and slow path
