@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Latency instrumentation.** Every headline records its published time (when the feed gives a trustworthy one),
+  first-seen time (UTC, ms, taken when the response arrives) and pipeline stamps (`ingested`, `classified`, `deduped`,
+  `broadcast`, `signalled`). `detect_lag_ms` (first-seen minus published) and `pipeline_ms` (broadcast minus first-seen)
+  are computed per headline; per-source median/p90 detect lag and the first-to-report rate across dedup clusters are
+  served at `GET /api/latency`, shown in a dashboard panel and badge, and persisted to SQLite (`headline_latency`,
+  `story_reports`) by a write-behind flusher so they survive restarts. See [ARCHITECTURE.md](docs/ARCHITECTURE.md#latency-instrumentation).
+
 ### Fixed
 
 - **Binance algo orders.** Stop and take-profit orders are algo orders in ccxt>=4.5; cancel, fetch and list now pass

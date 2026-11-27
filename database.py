@@ -6,6 +6,7 @@ Uses aiosqlite for non-blocking async operations.
 """
 
 import aiosqlite
+import json
 import logging
 from datetime import date
 from typing import Optional, List
@@ -107,6 +108,31 @@ class TradingDatabase:
                 open_positions INTEGER DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS headline_latency (
+                headline_id TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL,
+                category TEXT,
+                priority INTEGER,
+                title TEXT,
+                first_seen_ms REAL NOT NULL,
+                published_ms REAL,
+                detect_lag_ms INTEGER,
+                stamps TEXT,                  -- JSON {stage: epoch ms}
+                pipeline_ms REAL,
+                signal_ms REAL
+            );
+
+            CREATE TABLE IF NOT EXISTS story_reports (
+                story_id TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                first_seen_ms REAL NOT NULL,
+                published_ms REAL,
+                detect_lag_ms INTEGER,
+                PRIMARY KEY (story_id, source_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_latency_seen ON headline_latency(first_seen_ms);
+            CREATE INDEX IF NOT EXISTS idx_reports_seen ON story_reports(first_seen_ms);
             CREATE INDEX IF NOT EXISTS idx_signals_timestamp ON signals(timestamp);
             CREATE INDEX IF NOT EXISTS idx_trades_status ON trades(status);
             CREATE INDEX IF NOT EXISTS idx_trades_instrument ON trades(instrument);
@@ -344,6 +370,51 @@ class TradingDatabase:
             "largest_loss": round(min((t['pnl'] for t in losses), default=0), 2),
             "avg_pnl": round(total_pnl / len(closed), 2),
         }
+
+
+    # ─── Latency instrumentation ──────────────────────────────
+
+    async def upsert_latency(self, records, reports):
+        """Persist LatencyRecord / StoryReport rows (see latency.py)."""
+        if records:
+            await self._db.executemany("""
+                INSERT OR REPLACE INTO headline_latency
+                (headline_id, source_id, category, priority, title, first_seen_ms, published_ms,
+                 detect_lag_ms, stamps, pipeline_ms, signal_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, [(r.headline_id, r.source_id, r.category, r.priority, r.title, r.first_seen_ms,
+                   r.published_ms, r.detect_lag_ms, json.dumps(r.stamps), r.pipeline_ms, r.signal_ms)
+                  for r in records])
+        if reports:
+            await self._db.executemany("""
+                INSERT OR REPLACE INTO story_reports
+                (story_id, source_id, first_seen_ms, published_ms, detect_lag_ms)
+                VALUES (?, ?, ?, ?, ?)
+            """, [(r.story_id, r.source_id, r.first_seen_ms, r.published_ms, r.detect_lag_ms)
+                  for r in reports])
+        await self._db.commit()
+
+    async def load_latency(self, since_ms: float):
+        """Rows first seen at or after `since_ms`, as (records, reports)."""
+        from latency import LatencyRecord, StoryReport
+        cur = await self._db.execute("SELECT * FROM headline_latency WHERE first_seen_ms >= ?", (since_ms,))
+        records = []
+        for row in await cur.fetchall():
+            records.append(LatencyRecord(
+                headline_id=row["headline_id"], source_id=row["source_id"], category=row["category"] or "",
+                priority=row["priority"] or 0, title=row["title"] or "", first_seen_ms=row["first_seen_ms"],
+                published_ms=row["published_ms"], detect_lag_ms=row["detect_lag_ms"],
+                stamps=json.loads(row["stamps"] or "{}"), pipeline_ms=row["pipeline_ms"],
+                signal_ms=row["signal_ms"]))
+        cur = await self._db.execute("SELECT * FROM story_reports WHERE first_seen_ms >= ?", (since_ms,))
+        reports = [StoryReport(r["story_id"], r["source_id"], r["first_seen_ms"], r["published_ms"],
+                               r["detect_lag_ms"]) for r in await cur.fetchall()]
+        return records, reports
+
+    async def prune_latency(self, before_ms: float):
+        await self._db.execute("DELETE FROM headline_latency WHERE first_seen_ms < ?", (before_ms,))
+        await self._db.execute("DELETE FROM story_reports WHERE first_seen_ms < ?", (before_ms,))
+        await self._db.commit()
 
 
 # Singleton

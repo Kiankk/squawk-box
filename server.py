@@ -27,6 +27,7 @@ from ingestion import (
     Headline, headline_queue, trading_queue, confirmation_queue,
     rss_ingester, sources_snapshot,
 )
+import latency
 from filters import analyze_headline_ex
 from tts_engine import synthesize_headline
 from llm_engine import get_llm_engine
@@ -191,6 +192,16 @@ async def get_stats():
 async def get_sources():
     """Return the source registry with per-source health."""
     return JSONResponse(sources_snapshot())
+
+
+@app.get("/api/latency")
+async def get_latency(window_min: float = 1440.0):
+    """
+    Detection and pipeline latency: overall and per source (median / p90 detect lag, first-to-report
+    rate). `window_min` (1-10080) selects the look-back window; the default is 24 hours.
+    """
+    window_min = max(1.0, min(10080.0, window_min))
+    return JSONResponse(latency.tracker.stats(window_sec=window_min * 60.0))
 
 
 @app.get("/api/health")
@@ -469,6 +480,8 @@ async def dispatcher():
     while True:
         try:
             headline: Headline = await headline_queue.get()
+            headline.stamp("broadcast")          # handed to the WebSocket fan-out below
+            latency.tracker.note_headline(headline)
             h_dict = headline.to_dict()
 
             # ─── Store & Stats ──────────────────────────────────
@@ -583,6 +596,8 @@ async def trading_dispatcher():
                     )
 
                     if llm_signal:
+                        hl.stamp("signalled")
+                        latency.tracker.note_headline(hl)
                         # Broadcast signal to UI regardless of trading decision
                         await broadcast_trading_event("trade_signal", {
                             "direction": llm_signal.direction,
@@ -663,6 +678,10 @@ async def _startup():
                 + ("" if llm.is_healthy or not cfg.LLM_FALLBACK_ENABLED else " - rules fallback active"))
 
     # ─── Launch Core Tasks ───────────────────────────────────
+    db = await get_db()
+    restored = await latency.load(db)
+    _spawn(latency.flusher(db), 'latency_flusher')                   # write-behind persistence
+    logger.info(f"✓ Latency stats restored: {restored} rows")
     _spawn(dispatcher(), 'dispatcher')                              # Headlines → UI
     _spawn(confirmation_dispatcher(), 'confirmation_dispatcher')                 # Cross-source confirmations → UI
     _spawn(rss_ingester(analyze_headline_ex), 'rss_ingester')            # All registry sources

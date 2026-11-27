@@ -24,6 +24,7 @@ from typing import Callable, Dict, List, Optional
 import aiohttp
 import feedparser
 
+import latency
 from dedup import Deduper
 from sources import Source, enabled_sources, get_registry, user_agent_for
 
@@ -60,14 +61,31 @@ class Headline:
     confirmations: int = 1              # number of independent sources reporting it
     confirmation_sources: List[str] = field(default_factory=list)
     combined_reliability: float = 0.0   # noisy-OR of all confirming sources' reliability
+    # ─── Latency instrumentation (see latency.py) ───
+    first_seen_ms: float = 0.0          # epoch ms when the response carrying this item arrived
+    detect_lag_ms: Optional[int] = None  # first_seen - published; None when published is missing/untrusted
+    pipeline_ms: Optional[float] = None  # broadcast - first_seen (set when the headline is broadcast)
+    stamps: Dict[str, float] = field(default_factory=dict)  # stage -> epoch ms (latency.STAGES)
 
     def __post_init__(self):
         if not self.combined_reliability:
             self.combined_reliability = self.reliability
+        if not self.first_seen_ms:
+            self.first_seen_ms = latency.now_ms()
         if not self.timestamp_utc:
-            self.timestamp_utc = utc_now_iso()
+            self.timestamp_utc = latency.ms_to_iso(self.first_seen_ms)
         if not self.confirmation_sources and self.source_id:
             self.confirmation_sources = [self.source_id]
+
+    def stamp(self, stage: str, ms: Optional[float] = None) -> float:
+        """Record when this headline reached a pipeline stage (first stamp per stage wins)."""
+        if stage in self.stamps:
+            return self.stamps[stage]
+        ms = latency.now_ms() if ms is None else ms
+        self.stamps[stage] = ms
+        if stage == "broadcast":
+            self.pipeline_ms = round(ms - self.first_seen_ms, 1)
+        return ms
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -341,9 +359,11 @@ def _analyze(analyze_fn: Callable, text: str, group: str):
 
 
 def build_headline(src: Source, title: str, link: str, published: Optional[datetime],
-                   analyze_fn: Callable) -> Optional[Headline]:
+                   analyze_fn: Callable, first_seen_ms: Optional[float] = None) -> Optional[Headline]:
     """Run the filter for one item. Returns None when the item is filtered out."""
+    t_ingested = latency.now_ms()
     category, sentiment, priority, impact = _analyze(analyze_fn, title, src.group)
+    t_classified = latency.now_ms()
 
     if src.force_category and src.category_hint:
         category = src.category_hint
@@ -358,6 +378,8 @@ def build_headline(src: Source, title: str, link: str, published: Optional[datet
     else:
         return None
 
+    first_seen = first_seen_ms if first_seen_ms else t_ingested
+    published_ms = published.timestamp() * 1000.0 if published else None
     return Headline(
         id=_make_id(f"{src.id}|{link or title}"),
         timestamp=datetime.now().strftime("%H:%M:%S"),
@@ -372,12 +394,16 @@ def build_headline(src: Source, title: str, link: str, published: Optional[datet
         reliability=src.reliability,
         published=published.astimezone(timezone.utc).isoformat(timespec="seconds") if published else None,
         impact=impact,
+        first_seen_ms=first_seen,
+        detect_lag_ms=latency.compute_detect_lag(published_ms, first_seen),
+        stamps={"ingested": t_ingested, "classified": t_classified},
     )
 
 
 async def process_items(src: Source, items: List[FeedItem], analyze_fn: Callable,
                         health: SourceHealth, first_poll: bool,
-                        now: Optional[datetime] = None) -> int:
+                        now: Optional[datetime] = None,
+                        fetched_ms: Optional[float] = None) -> int:
     """
     Turn parsed feed items into headlines and emit them.
     Returns the number of headlines emitted. Old items (and, on the very first
@@ -385,6 +411,7 @@ async def process_items(src: Source, items: List[FeedItem], analyze_fn: Callable
     not replay stale news.
     """
     now = now or datetime.now(timezone.utc)
+    fetched_ms = fetched_ms or latency.now_ms()      # when the response arrived = "first seen"
     emitted = 0
     for item in reversed(items):          # feeds are newest-first; emit oldest-first
         title = clean_title(item.title, src.strip_prefixes)
@@ -401,17 +428,20 @@ async def process_items(src: Source, items: List[FeedItem], analyze_fn: Callable
         elif first_poll:
             continue
 
-        headline = build_headline(src, title, item.link, item.published, analyze_fn)
+        headline = build_headline(src, title, item.link, item.published, analyze_fn, fetched_ms)
         if headline is None:
             continue
-        if await emit(headline):
+        # A first poll replays whatever the feed already holds; items without a trustworthy lag there are
+        # backlog, not detections, so they stay out of the latency statistics.
+        track = not (first_poll and headline.detect_lag_ms is None)
+        if await emit(headline, track_latency=track):
             health.items_emitted += 1
             emitted += 1
             logger.info(f"[{src.id}] {headline.category} | {headline.title[:80]}")
     return emitted
 
 
-async def emit(headline: Headline) -> bool:
+async def emit(headline: Headline, track_latency: bool = True) -> bool:
     """
     Single exit point for new headlines. Fuzzy-duplicates of a story already
     seen in the rolling window are merged into the first headline (which gains
@@ -419,9 +449,14 @@ async def emit(headline: Headline) -> bool:
     Returns True when the headline was new.
     """
     first = deduper.check(headline)
+    headline.stamp("deduped")
     if first is None:
+        if track_latency:
+            latency.tracker.note_report(headline.id, headline)
         await fan_out(headline)
         return True
+    if track_latency:
+        latency.tracker.note_report(first.id, headline)
     logger.debug(f"[dedup] {headline.source_id} merged into {first.source_id}: {headline.title[:70]}")
     if deduper.last_changed:
         await confirmation_queue.put(first)
@@ -437,6 +472,7 @@ async def poll_source_once(session: aiohttp.ClientSession, src: Source, analyze_
     """One poll of one source; updates and returns its health record."""
     health = get_health(src.id)
     result = await fetch_feed(session, src, health)
+    fetched_ms = latency.now_ms()
 
     if result.not_modified:
         health.record_ok(304)
@@ -458,7 +494,7 @@ async def poll_source_once(session: aiohttp.ClientSession, src: Source, analyze_
 
     health.record_ok(result.status or 200)
     try:
-        await process_items(src, items, analyze_fn, health, first_poll)
+        await process_items(src, items, analyze_fn, health, first_poll, fetched_ms=fetched_ms)
     except Exception as e:
         logger.error(f"[{src.id}] processing error: {e}")
     return health

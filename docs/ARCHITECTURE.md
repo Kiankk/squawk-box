@@ -82,11 +82,34 @@ flowchart LR
 | `signal_manager.py` | The risk brain. Twelve sequential gates, position sizing by confidence tier, SL/TP derivation, daily counters persisted per UTC day. Accepts an injectable clock so the backtester runs the identical code on simulated time. |
 | `executor.py` | `PaperExecutor` (simulated) and `BinanceExecutor` (ccxt). Shared pure helpers `compute_sl_tp` and `ratchet_trailing_stop`. |
 | `notifier.py` | Fire-and-forget alerts: bounded queue, per-channel token bucket, retries with backoff. |
-| `database.py` | Async SQLite (WAL): `signals`, `trades`, `daily_stats`, `equity_snapshots`, `risk_state`. |
+| `latency.py` | Latency instrumentation: pipeline stamps, `detect_lag_ms`, per-source median/p90 and first-to-report rate, write-behind persistence. |
+| `database.py` | Async SQLite (WAL): `signals`, `trades`, `daily_stats`, `equity_snapshots`, `risk_state`, `headline_latency`, `story_reports`. |
 | `server.py` | FastAPI app: dashboard, REST, WebSocket, lifespan startup/shutdown of every background task. |
 | `price_feed.py` | Live prices (Binance public API for crypto, Yahoo for the rest) for the paper executor. |
 | `backtest/` | Offline replay engine, metrics, report writers, exporter. See [BACKTESTING.md](BACKTESTING.md). |
 | `squawkbox/` | CLI: `run`, `doctor`, `backtest`, `export`, `healthcheck`, `version`. |
+
+## Latency instrumentation
+
+Being first matters, so the system measures how fast it actually is, per headline and per source.
+
+| Field | Definition |
+|---|---|
+| `first_seen_ms` | Epoch ms when the HTTP response carrying the item arrived (not when parsing finished). |
+| `detect_lag_ms` | `first_seen - published`. Only set when the feed's published time is trustworthy: present, not exactly midnight UTC (date-only), not in the future beyond 2 minutes, and not older than `SQUAWK_LATENCY_MAX_LAG_SEC`. It includes the source's own publishing delay, CDN caching and our poll interval, so it is not purely "our" latency. Published times have 1 s resolution. |
+| `stamps` | `ingested` (item accepted) -> `classified` (keyword filter done) -> `deduped` -> `broadcast` (handed to the WebSocket fan-out) -> `signalled` (first signal: DATA_RELEASE, LLM or rules fallback). |
+| `pipeline_ms` | `broadcast - first_seen`. The LLM is never part of it. |
+
+`GET /api/latency` reports, per source: median and p90 `detect_lag_ms`, the number of stories it reported, and the
+**first-to-report rate**: among stories reported by at least two sources (a story is one dedup cluster), how often this
+source reported first, ranked by published time where trustworthy and otherwise by first-seen time
+(`first_seen_first_rate` ranks by first-seen only, which is what matters for how fast *we* learn). Single-source
+stories are not counted, sources with fewer than 10 samples are flagged `low_sample`, and first-poll backlog items are
+excluded. Items that no keyword filter category accepts never enter dedup, so they are not in these statistics.
+
+The hot path only touches in-memory structures. A background flusher writes dirty rows to `headline_latency` and
+`story_reports` every 2 s and once more on shutdown; the last 24 h are reloaded at startup. Timestamps are wall-clock
+(`time.time()`), so a clock step can distort individual samples; medians and p90s are robust to that.
 
 ## Risk gates (in order)
 

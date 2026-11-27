@@ -48,6 +48,9 @@ const dom = {
     srcHealthBtn:  document.getElementById('src-health-btn'),
     srcHealthText: document.getElementById('src-health-text'),
     srcHealthPanel: document.getElementById('src-health-panel'),
+    latencyBtn:    document.getElementById('latency-btn'),
+    latencyText:   document.getElementById('latency-text'),
+    latencyPanel:  document.getElementById('latency-panel'),
     // Stats
     statFinjuice:  document.getElementById('stat-finjuice'),
     statRss:       document.getElementById('stat-rss'),
@@ -97,6 +100,8 @@ dom.gateBtn.addEventListener('click', () => {
         fetchTradingStatus();
         fetchSourceHealth();
         setInterval(fetchSourceHealth, 30000);
+        fetchLatency();
+        setInterval(fetchLatency, 30000);
     }, 400);
 });
 
@@ -935,6 +940,54 @@ function renderSourceHealth(sources) {
 
 if (dom.srcHealthBtn) {
     dom.srcHealthBtn.addEventListener('click', () => dom.srcHealthPanel.classList.toggle('hidden'));
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+//  LATENCY (detection lag per source, pipeline time)
+// ═══════════════════════════════════════════════════════════════
+
+function fmtMs(ms) {
+    if (ms === null || ms === undefined) return '-';
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+    return `${(ms / 60000).toFixed(1)}m`;
+}
+
+async function fetchLatency() {
+    try {
+        const resp = await fetch('/api/latency');
+        if (!resp.ok) return;
+        renderLatency(await resp.json());
+    } catch (e) {
+        console.warn('Fetch latency failed:', e);
+    }
+}
+
+function renderLatency(data) {
+    if (!dom.latencyBtn) return;
+    const pipe = data.overall.pipeline.median_ms;
+    const lag = data.overall.detect_lag.median_ms;
+    dom.latencyText.textContent = `LAT ${fmtMs(lag)} detect | ${fmtMs(pipe)} pipe`;
+    dom.latencyBtn.className = 'src-health-btn ' + (pipe === null ? '' : (pipe > 1000 ? 'bad' : (pipe > 250 ? 'warn' : 'good')));
+
+    const head = `<div class="src-row lat-row lat-head"><span class="src-name">Source</span>` +
+        `<span>median</span><span>p90</span><span>1st rate</span><span>n</span></div>`;
+    const rows = data.sources.map(s => {
+        const rate = s.first_to_report_rate === null ? '-' : `${Math.round(s.first_to_report_rate * 100)}%`;
+        const flag = s.low_sample ? ' title="Fewer than 10 samples: treat as indicative only"' : '';
+        return `<div class="src-row lat-row${s.low_sample ? ' lat-low' : ''}"${flag}>` +
+               `<span class="src-name">${escapeHtml(s.source_id)}</span>` +
+               `<span>${fmtMs(s.median_detect_lag_ms)}</span><span>${fmtMs(s.p90_detect_lag_ms)}</span>` +
+               `<span>${rate}</span><span>${s.detect_lag.n}</span></div>`;
+    }).join('');
+    const note = `<div class="src-row lat-note">Detect lag = first seen minus the source's published time (includes the source's own delay and our poll interval). ` +
+                 `Pipeline = our time from first seen to broadcast, LLM excluded. ${data.overall.headlines} headlines in window.</div>`;
+    dom.latencyPanel.innerHTML = head + (rows || '<div class="src-row">No data yet</div>') + note;
+}
+
+if (dom.latencyBtn) {
+    dom.latencyBtn.addEventListener('click', () => dom.latencyPanel.classList.toggle('hidden'));
 }
 
 

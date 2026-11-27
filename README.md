@@ -145,6 +145,7 @@ Sources live in `sources.py` with a reliability weight and poll interval. Offici
 |---|---|
 | `GET /api/health` | Uptime, ingesters, model reachability, database, executor mode |
 | `GET /api/sources` | Per-source health: last success, last error, items seen, failures |
+| `GET /api/latency` | Detection and pipeline latency: median/p90 detect lag and first-to-report rate per source (`?window_min=`) |
 | `GET /api/headlines`, `/api/stats`, `/api/prices` | Recent headlines, counters, live prices |
 | `GET /api/trading/status`, `/positions`, `/trades`, `/signals`, `/performance` | Trading state |
 | `POST /api/trading/toggle`, `/close-all`, `/close/{id}` | Controls. Require `X-API-Key` when a key is set, otherwise localhost only plus an `X-Requested-With: squawkbox` header. `toggle` takes `{"enabled": true\|false}` |

@@ -1184,6 +1184,13 @@ html, body {
 .src-row { display: flex; align-items: center; gap: 8px; padding: 3px 4px; font-size: 11px; }
 .src-name { flex: 0 0 210px; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .src-meta { color: #64748b; font-family: 'JetBrains Mono', monospace; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.latency-panel { width: 460px; }
+.lat-row { color: #cbd5e1; font-family: 'JetBrains Mono', monospace; font-size: 10px; }
+.lat-row > span { flex: 0 0 60px; text-align: right; }
+.lat-row > .src-name { flex: 1 1 auto; text-align: left; }
+.lat-head { color: #64748b; border-bottom: 1px solid rgba(148,163,184,0.2); }
+.lat-low { opacity: 0.6; }
+.lat-note { display: block; color: #64748b; font-size: 10px; line-height: 1.4; padding-top: 6px; }
 .src-dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; flex: 0 0 7px; }
 .src-dot.ok { background: var(--accent-emerald); }
 .src-dot.degraded { background: var(--accent-amber); }
