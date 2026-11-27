@@ -126,6 +126,20 @@ Position sizing scales with model confidence — small, medium, or large.
 
 ---
 
+## API & Operations
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | uptime, ingester status, Ollama reachability, DB, executor mode |
+| `GET /api/sources` | source registry with per-source health (last ok/error, items, failures) |
+| `POST /api/trading/toggle`, `/close-all`, `/close/{id}` | require `X-API-Key` when `SQUAWK_API_KEY` is set, otherwise localhost only |
+
+Sources live in `sources.py` (id, reliability weight, poll interval); disable any with `SQUAWK_DISABLED_SOURCES`.
+Telegram is optional: without credentials the server starts normally. The server binds to `127.0.0.1` by default (`SQUAWK_HOST`).
+Run the tests with `pip install -r requirements-dev.txt && python -m pytest`.
+
+---
+
 ## ⚠️ Disclaimer
 
 This is a research project. News trading is brutal, the LLM can be wrong, and live execution against Binance Futures **will lose you real money** if you misconfigure it. Default mode is paper trading. Leave it there until you know exactly what every knob does. Not financial advice.
