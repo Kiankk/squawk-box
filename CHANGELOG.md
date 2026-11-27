@@ -97,6 +97,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Webhook SSRF.** Address checks used a blocklist that let carrier-grade NAT (`100.64.0.0/10`) and some IPv6 forms through; they now
+  require `ipaddress.is_global` (and unwrap IPv4-mapped, 6to4, Teredo and NAT64 addresses). Delivery no longer resolves the name twice:
+  a custom aiohttp resolver resolves once, validates every address and connects to that address (Host and TLS name unchanged), the URL
+  is re-validated at delivery time, and redirects stay off.
 - **Subscriber watchlists were global.** One key's terms were merged into the server's headline matcher, so a junk term such as "the"
   raised priority, fed the LLM and trading pipeline and created shared entity cards for everyone. Subscriber terms are now only a
   per-key delivery filter; the operator's own watchlist file stays the only global one. Terms are validated (2-60 characters, a

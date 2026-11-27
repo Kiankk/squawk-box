@@ -112,8 +112,10 @@ PUT /api/v1/webhook
 * **Filters** (all optional, all must pass): minimum confidence; categories; assets (any leg); watchlist (any term: a ticker
   such as `AAPL` or `$AAPL` matching a `TICKER:AAPL` leg, or a name that appears as whole words in the headline or thesis).
   They apply on top of the key's entitlement. `GET /api/v1/webhook` shows the filters and the last deliveries.
-* **URL rules.** `https` only, no credentials in the URL, no private, loopback or link-local address, and the name is resolved
-  again at delivery time and refused if any address is non-public (DNS rebinding). Redirects are not followed.
+* **URL rules.** `https` only, no credentials in the URL, and only globally routable addresses: private, loopback, link-local,
+  carrier-grade NAT (`100.64.0.0/10`), IPv4-mapped/6to4/NAT64 forms of those, multicast and reserved ranges are refused. The URL is
+  checked again at every delivery, and the name is resolved once per connection: every address must be public and the connection goes to
+  that validated address (the `Host` header and TLS name stay the URL's), so DNS rebinding cannot redirect it. Redirects are not followed.
   `SQUAWK_WEBHOOK_ALLOW_INSECURE=1` relaxes this for development.
 * **Delivery.** `POST` of JSON `{"id": <seq>, "type": "card"|"card_update", "ts_ms": ..., "card": {...}}` with headers
 

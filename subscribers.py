@@ -449,11 +449,23 @@ def verify_signature(secret: str, timestamp: int, body: bytes, header: str, tole
 
 
 def _is_public_ip(ip: str) -> bool:
+    """True only for a globally routable unicast address (`is_global` also rejects CGNAT 100.64/10, benchmarking, ...)."""
     try:
-        a = ipaddress.ip_address(ip)
+        a = ipaddress.ip_address(str(ip).split("%", 1)[0])
     except ValueError:
         return False
-    return not (a.is_private or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved or a.is_unspecified)
+    if isinstance(a, ipaddress.IPv6Address):
+        # An IPv6 form that carries an IPv4 address is judged by the IPv4 address it carries.
+        embedded = a.ipv4_mapped or a.sixtofour or (a.teredo[1] if a.teredo else None)
+        if embedded is None and a in ipaddress.ip_network("64:ff9b::/96"):
+            embedded = ipaddress.IPv4Address(int(a) & 0xFFFFFFFF)
+        if embedded is not None:
+            return _is_public_ip(str(embedded))
+    return a.is_global and not a.is_multicast and not a.is_unspecified
+
+
+class NonPublicAddress(OSError):
+    """A webhook host resolved to an address that is not publicly routable."""
 
 
 def validate_webhook_url(url: str, allow_insecure: bool = False) -> str:
@@ -483,10 +495,22 @@ def validate_webhook_url(url: str, allow_insecure: bool = False) -> str:
     return url
 
 
+def resolve_public(host: str, port: int = 0, family: int = 0) -> List[Tuple[int, str]]:
+    """
+    Resolve `host` ONCE and return its (family, ip) pairs, raising NonPublicAddress unless every address is public. The caller
+    connects to these addresses, not to the name, so a second DNS answer can never redirect the connection (DNS rebinding).
+    """
+    infos = socket.getaddrinfo(host, port or None, family, socket.SOCK_STREAM)
+    out = [(i[0], i[4][0].split("%", 1)[0]) for i in infos]
+    if not out or not all(_is_public_ip(ip) for _, ip in out):
+        raise NonPublicAddress(f"{host} does not resolve to a public address")
+    return out
+
+
 def host_resolves_public(host: str) -> bool:
-    """Delivery-time check against DNS rebinding: every address the name resolves to must be public."""
+    """True when every address the name resolves to is public."""
     try:
-        infos = socket.getaddrinfo(host, None)
+        resolve_public(host)
     except OSError:
         return False
-    return bool(infos) and all(_is_public_ip(i[4][0]) for i in infos)
+    return True

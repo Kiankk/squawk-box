@@ -47,6 +47,28 @@ def allow_insecure_webhooks() -> bool:
     return os.getenv("SQUAWK_WEBHOOK_ALLOW_INSECURE", "0").strip().lower() in ("1", "true", "yes", "on")
 
 
+class PublicOnlyResolver:
+    """
+    aiohttp resolver for webhook hosts: resolves once, refuses the connection unless every address is publicly routable, and
+    hands aiohttp only those validated IPs. aiohttp connects to the IP while keeping the URL's Host header and TLS server name,
+    so there is no second resolution a hostile DNS server could answer differently. SQUAWK_WEBHOOK_ALLOW_INSECURE skips the check.
+    """
+
+    async def resolve(self, host: str, port: int = 0, family: int = 0):
+        import socket
+        loop = asyncio.get_running_loop()
+        if allow_insecure_webhooks():
+            infos = await loop.run_in_executor(None, socket.getaddrinfo, host, port or None, family, socket.SOCK_STREAM)
+            pairs = [(i[0], i[4][0].split("%", 1)[0]) for i in infos]
+        else:
+            pairs = await loop.run_in_executor(None, subs.resolve_public, host, port, family)
+        return [{"hostname": host, "host": ip, "port": port, "family": fam, "proto": 0, "flags": socket.AI_NUMERICHOST}
+                for fam, ip in pairs]
+
+    async def close(self) -> None:
+        return None
+
+
 class WebhookDispatcher:
     def __init__(self, store: subs.KeyStore, sender: Optional[Sender] = None,
                  sleep: Callable[[float], Awaitable] = asyncio.sleep, clock: Callable[[], float] = time.time,
@@ -153,17 +175,23 @@ class WebhookDispatcher:
         logger.warning(f"webhook delivery to {sub.key_id} failed for event {item['seq']} ({error or status})")
         return False
 
-    async def _http_send(self, url: str, headers: Dict[str, str], body: bytes):
-        """(status, retry_after_sec, error). Resolves the host first so a name that points inward is refused (DNS rebinding)."""
+    def _new_session(self):
         import aiohttp
-        from urllib.parse import urlparse
-        host = urlparse(url).hostname or ""
-        if not allow_insecure_webhooks():
-            ok = await asyncio.get_running_loop().run_in_executor(None, subs.host_resolves_public, host)
-            if not ok:
-                return None, None, "host does not resolve to a public address"
+        # use_dns_cache off: every connection resolves through PublicOnlyResolver, which validates and pins the addresses.
+        connector = aiohttp.TCPConnector(resolver=PublicOnlyResolver(), use_dns_cache=False)
+        return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self.timeout_sec), connector=connector)
+
+    async def _http_send(self, url: str, headers: Dict[str, str], body: bytes):
+        """
+        (status, retry_after_sec, error). The URL is re-validated now (registration may predate a policy change) and the
+        connection goes to an address that was resolved once and checked: see PublicOnlyResolver. Redirects are never followed.
+        """
+        try:
+            subs.validate_webhook_url(url, allow_insecure_webhooks())
+        except ValueError as e:
+            return None, None, f"webhook URL refused: {e}"
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self.timeout_sec))
+            self._session = self._new_session()
         try:
             async with self._session.post(url, data=body, headers=headers, allow_redirects=False) as resp:
                 retry_after = None
@@ -173,4 +201,6 @@ class WebhookDispatcher:
                     pass
                 return resp.status, retry_after, ""
         except Exception as e:
+            if isinstance(getattr(e, "os_error", e), subs.NonPublicAddress):
+                return None, None, "host does not resolve to a public address"
             return None, None, f"{type(e).__name__}"

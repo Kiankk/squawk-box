@@ -650,3 +650,71 @@ async def test_auth_never_blocks_the_event_loop_while_another_writer_holds_the_d
     assert not task.done()                                         # waiting on the lock, while the loop stays free
     await env.db._db.commit()                                      # only possible because the loop was not blocked
     assert (await asyncio.wait_for(task, 5)).status_code == 200
+
+
+# ─── SSRF: public-address policy, pinned resolution, delivery-time re-validation ───
+
+@pytest.mark.parametrize("ip", ["100.64.0.1", "100.127.255.254", "169.254.169.254", "::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1",
+                                "::ffff:169.254.169.254", "127.0.0.1", "10.0.0.1", "192.168.1.1", "172.16.0.1", "0.0.0.0",
+                                "198.18.0.1", "fe80::1", "fc00::1", "224.0.0.1", "2002:a00:1::", "64:ff9b::a00:1"])
+def test_non_public_addresses_are_refused(ip):
+    assert subs._is_public_ip(ip) is False
+    with pytest.raises(ValueError):
+        subs.validate_webhook_url(f"https://[{ip}]/x" if ":" in ip else f"https://{ip}/x")
+
+
+def test_public_addresses_are_allowed():
+    for ip in ("93.184.216.34", "8.8.8.8", "2606:4700::1111"):
+        assert subs._is_public_ip(ip) is True
+
+
+async def test_resolver_resolves_once_and_returns_only_validated_addresses(monkeypatch):
+    calls = []
+
+    def fake(host, port, family=0, type=0, *a):
+        calls.append(host)
+        answer = "93.184.216.34" if len(calls) == 1 else "10.0.0.5"          # a hostile DNS: public first, private afterwards
+        return [(2, 1, 6, "", (answer, 0))]
+
+    monkeypatch.setattr(subs.socket, "getaddrinfo", fake)
+    monkeypatch.delenv("SQUAWK_WEBHOOK_ALLOW_INSECURE", raising=False)
+    res = await webhooks.PublicOnlyResolver().resolve("rebind.example.com", 443)
+    assert [r["host"] for r in res] == ["93.184.216.34"] and len(calls) == 1
+    with pytest.raises(subs.NonPublicAddress):                                 # the second answer is private: refused
+        await webhooks.PublicOnlyResolver().resolve("rebind.example.com", 443)
+
+
+async def test_resolver_refuses_a_mixed_answer(monkeypatch):
+    monkeypatch.setattr(subs.socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0)), (2, 1, 6, "", ("100.64.0.9", 0))])
+    monkeypatch.delenv("SQUAWK_WEBHOOK_ALLOW_INSECURE", raising=False)
+    with pytest.raises(subs.NonPublicAddress):
+        await webhooks.PublicOnlyResolver().resolve("mixed.example.com", 443)
+
+
+async def test_http_sender_uses_the_pinned_resolver_and_no_redirects(env):
+    d = webhooks.WebhookDispatcher(env.store)
+    session = d._new_session()
+    try:
+        assert isinstance(session.connector._resolver, webhooks.PublicOnlyResolver)
+        assert session.connector.use_dns_cache is False
+    finally:
+        await session.close()
+
+
+async def test_delivery_revalidates_the_registered_url(env, monkeypatch):
+    monkeypatch.delenv("SQUAWK_WEBHOOK_ALLOW_INSECURE", raising=False)
+    d = webhooks.WebhookDispatcher(env.store)
+    for url in ("https://100.64.0.1/h", "https://169.254.169.254/latest", "https://[::1]/h", "https://[::ffff:10.0.0.1]/h",
+                "http://hooks.example.com/h", "https://localhost/h"):
+        status, _, err = await d._http_send(url, {}, b"{}")
+        assert status is None and "refused" in err, url
+    await d.close()
+
+
+async def test_sender_returns_public_error_when_name_resolves_inward_via_connector(env, monkeypatch):
+    monkeypatch.setattr(subs.socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("100.64.0.7", 0))])
+    monkeypatch.delenv("SQUAWK_WEBHOOK_ALLOW_INSECURE", raising=False)
+    d = webhooks.WebhookDispatcher(env.store)
+    status, _, err = await d._http_send("https://cgnat.example.com/h", {}, b"{}")
+    assert status is None and "public" in err
+    await d.close()
