@@ -25,6 +25,7 @@ from typing import Awaitable, Callable, Deque, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
 import subscribers as subs
 
@@ -233,12 +234,27 @@ def sse_frame(event: dict) -> str:
     return f"id: {event['seq']}\nevent: {event['type']}\ndata: {json.dumps(event, separators=(',', ':'))}\n\n"
 
 
+class StreamSlot:
+    """One counted concurrent stream. Reserved synchronously in the handler, released exactly once (generator end or cleanup)."""
+
+    def __init__(self, key_id: str):
+        self.key_id = key_id
+        self._released = False
+        state.streams[key_id] = state.streams.get(key_id, 0) + 1
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            state.streams[self.key_id] = max(0, state.streams.get(self.key_id, 1) - 1)
+
+
 async def stream_events(sub: subs.Subscriber, hub: CardHub, db, last_id: int, qfilters: dict,
                         keepalive_sec: float, replay_max: int,
-                        still_valid: Callable[[], Awaitable[bool]], is_disconnected: Callable[[], Awaitable[bool]]):
+                        still_valid: Callable[[], Awaitable[bool]], is_disconnected: Callable[[], Awaitable[bool]],
+                        slot: Optional[StreamSlot] = None):
     """Async generator of SSE text: replay events after `last_id`, then live ones, with keepalive comments."""
     queue = hub.subscribe()                          # subscribe first: nothing can fall between replay and live
-    state.streams[sub.key_id] = state.streams.get(sub.key_id, 0) + 1
+    slot = slot or StreamSlot(sub.key_id)
     try:
         yield "retry: 3000\n\n"
         last_sent = last_id
@@ -267,6 +283,18 @@ async def stream_events(sub: subs.Subscriber, hub: CardHub, db, last_id: int, qf
             if ev is OVERFLOW:
                 yield "event: overflow\ndata: {}\n\n"      # too slow: reconnect with Last-Event-ID to replay
                 return
+            if ev["seq"] > last_sent + 1:
+                # A gap: the events in between are not in this queue (they arrived out of order or were dropped). Read them
+                # from the database, in order, instead of skipping them.
+                while last_sent < ev["seq"]:
+                    missed = [m for m in await db.get_card_events(last_sent, SCAN_BATCH) if m["seq"] <= ev["seq"]]
+                    if not missed:
+                        break
+                    for m in missed:
+                        last_sent = m["seq"]
+                        mv = visible(sub, m, qfilters)
+                        if mv is not None:
+                            yield sse_frame(mv)
             if ev["seq"] <= last_sent:
                 continue
             last_sent = ev["seq"]
@@ -277,7 +305,7 @@ async def stream_events(sub: subs.Subscriber, hub: CardHub, db, last_id: int, qf
                 return
     finally:
         hub.unsubscribe(queue)
-        state.streams[sub.key_id] = max(0, state.streams.get(sub.key_id, 1) - 1)
+        slot.release()
 
 
 async def _key_still_active(key_id: str) -> bool:
@@ -304,14 +332,19 @@ async def stream(request: Request, last_event_id: Optional[str] = None, min_conf
     if state.streams.get(sub.key_id, 0) >= sub.max_streams:
         raise HTTPException(status_code=429, detail=f"This plan allows {sub.max_streams} concurrent stream(s)",
                             headers={"Retry-After": "5"})
-    db = await state.db()
-    if last_id is None:
-        last_id = await db.max_card_seq()            # a fresh connection starts from now
-    gen = stream_events(
-        sub, state.hub, db, last_id, qf, _env_float("SQUAWK_SSE_KEEPALIVE_SEC", 15.0),
-        int(_env_float("SQUAWK_SSE_REPLAY_MAX", 1000)),
-        lambda: _key_still_active(sub.key_id), request.is_disconnected)
-    return StreamingResponse(gen, media_type="text/event-stream",
+    slot = StreamSlot(sub.key_id)                    # reserved with no await since the check above: concurrent calls cannot slip past
+    try:
+        db = await state.db()
+        if last_id is None:
+            last_id = await db.max_card_seq()        # a fresh connection starts from now
+        gen = stream_events(
+            sub, state.hub, db, last_id, qf, _env_float("SQUAWK_SSE_KEEPALIVE_SEC", 15.0),
+            int(_env_float("SQUAWK_SSE_REPLAY_MAX", 1000)),
+            lambda: _key_still_active(sub.key_id), request.is_disconnected, slot)
+    except BaseException:
+        slot.release()
+        raise
+    return StreamingResponse(gen, media_type="text/event-stream", background=BackgroundTask(slot.release),
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
 
 

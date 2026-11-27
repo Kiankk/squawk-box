@@ -10,6 +10,7 @@ An event is {"seq", "type": "card" | "card_update", "ts_ms", "card": {...}}. `se
 card_events and is the cursor used by the subscriber API.
 """
 
+import asyncio
 import logging
 import time
 from typing import Awaitable, Callable, List, Optional, Set
@@ -29,6 +30,7 @@ class CardService:
         self.engine = engine or sc.CardEngine(self.cfg, clock=clock)
         self._clock = clock
         self.listeners: List[Listener] = []
+        self._publish_lock = asyncio.Lock()        # persist + fan-out is one critical section: listeners see events in seq order
         self._retracting: Set[str] = set()       # headline ids that invalidated a card (they never become cards themselves)
         self.stats = {"cards": 0, "updates": 0, "invalidated": 0, "listener_errors": 0}
 
@@ -47,6 +49,10 @@ class CardService:
         out = []
         if not events:
             return out
+        async with self._publish_lock:
+            return await self._publish_locked(events, out)
+
+    async def _publish_locked(self, events: List[sc.Event], out: List[dict]) -> List[dict]:
         db = await self._get_db()
         for typ, card in events:
             now_ms = self._clock() * 1000.0

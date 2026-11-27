@@ -1,4 +1,5 @@
 """Signal cards: playbook rules path, LLM path, release path, conflicts, invalidation, service and API."""
+import asyncio
 import json
 
 import pytest
@@ -521,3 +522,25 @@ def test_release_card_only_withdrawn_by_explicit_revision():
     assert eng.process_headline("US CORE CPI y/y corrected to 3.0%", "y", "S", 0.99, now_ms=T0 + 20) == []
     ev = eng.process_headline("US CPI y/y revised to 3.2% from 3.4% in correction", "z", "S", 0.99, now_ms=T0 + 30)
     assert [c.status for _, c in ev] == ["invalidated"]
+
+
+async def test_concurrent_publishes_reach_listeners_in_seq_order(tmp_path):
+    import random
+    db = TradingDatabase(str(tmp_path / "order.db"))
+    await db.connect()
+
+    async def getter():
+        return db
+
+    service = card_service.CardService(getter, CFG)
+    seen = []
+
+    async def slow_listener(event):
+        await asyncio.sleep(random.random() * 0.02)       # a slow listener must not let a later event overtake an earlier one
+        seen.append(event["seq"])
+
+    service.add_listener(slow_listener)
+    cards = [sc.release_card(release_dict(f"US CPI y/y 3.{i}% vs 3.1% exp (prev 3.2%)"), hl(f"CPI {i}", hid=f"h{i}"), CFG) for i in range(10)]
+    await asyncio.gather(*(service.publish_card(c) for c in cards))
+    await db.close()
+    assert len(seen) >= 10 and seen == sorted(seen) and len(seen) == len(set(seen))

@@ -97,6 +97,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Max concurrent streams could be bypassed.** The stream slot was counted only when the response generator started, so concurrent
+  requests all passed the limit check. The slot is now reserved synchronously in the handler and released by the generator or, if it
+  never starts, by the response's cleanup task.
+- **Live SSE dropped out-of-order events.** Card persistence and fan-out are one critical section (`CardService._publish` holds an
+  `asyncio.Lock`), so listeners see events in `seq` order, and a stream that sees a `seq` gap now replays the missing events from the
+  database instead of skipping them.
 - **Webhook SSRF.** Address checks used a blocklist that let carrier-grade NAT (`100.64.0.0/10`) and some IPv6 forms through; they now
   require `ipaddress.is_global` (and unwrap IPv4-mapped, 6to4, Teredo and NAT64 addresses). Delivery no longer resolves the name twice:
   a custom aiohttp resolver resolves once, validates every address and connects to that address (Host and TLS name unchanged), the URL

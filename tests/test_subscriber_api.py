@@ -718,3 +718,46 @@ async def test_sender_returns_public_error_when_name_resolves_inward_via_connect
     status, _, err = await d._http_send("https://cgnat.example.com/h", {}, b"{}")
     assert status is None and "public" in err
     await d.close()
+
+
+# ─── stream ordering and concurrency ───
+
+async def test_sse_live_gap_is_filled_from_the_database(env):
+    _, sub = env.store.create("p", "pro")
+    hub = api.CardHub()
+    gen = api.stream_events(sub, hub, env.db, 0, {}, 5.0, 1000, always, never)
+    task = asyncio.create_task(collect(gen, 4))                      # retry + 3 cards
+    await asyncio.sleep(0.05)                                        # subscribed; the database is empty
+    seq_list, evs = [], []
+    for cid in ("g1", "g2", "g3"):
+        c = card(cid)
+        seq = await emit(env, c)
+        seq_list.append(seq)
+        evs.append({"seq": seq, "type": "card", "ts_ms": T0, "card": c})
+    await hub.on_card_event(evs[2])                                  # g3 reaches the stream first; g1 and g2 never do
+    frames = parse_frames(await task)
+    assert [f[0] for f in frames] == seq_list and [f[2]["card"]["id"] for f in frames] == ["g1", "g2", "g3"]
+
+
+async def test_concurrent_streams_cannot_exceed_max_streams(env):
+    from types import SimpleNamespace
+    _, sub = env.store.create("p", "basic")             # basic: one concurrent stream
+    assert sub.max_streams == 1
+
+    async def never_disc():
+        return False
+    req = SimpleNamespace(headers={}, is_disconnected=never_disc)
+
+    async def attempt():
+        try:
+            return await api.stream(req, sub=sub)
+        except api.HTTPException as e:
+            return e.status_code
+
+    results = await asyncio.gather(attempt(), attempt(), attempt())
+    assert sum(1 for r in results if not isinstance(r, int)) == 1
+    assert sorted(r for r in results if isinstance(r, int)) == [429, 429]
+    assert api.state.streams[sub.key_id] == 1
+    ok = next(r for r in results if not isinstance(r, int))
+    await ok.background()                                            # cleanup after the response ends frees the slot
+    assert api.state.streams[sub.key_id] == 0
