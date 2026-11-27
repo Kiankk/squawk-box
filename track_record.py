@@ -4,8 +4,9 @@ Track record: how did the cards actually do?
 
 For every card, each affected asset (leg) is priced twice, from free public 1-minute bars:
 
-  reference  the close of the last bar that had COMPLETED at the card's timestamp (`created_ms`, the instant we first
-             saw the story). Nothing after that instant is used: no lookahead.
+  reference  the close of the last bar that had COMPLETED at the card's PUBLISH time (the card event's `ts_ms`, the instant a
+             subscriber could first have seen it; `first_seen_ms`, when the story first arrived, is stored and reported too).
+             Nothing after that instant is used: no lookahead.
   forward    the same rule applied at +1, +5, +15 and +60 minutes.
 
 The return is measured in the direction the card signalled (UP: p1/p0 - 1, DOWN: p0/p1 - 1 sign-flipped), in percent. For
@@ -18,9 +19,10 @@ Honesty rules, all enforced by tests:
   * If the last completed bar is older than the stale limit (market closed, feed gap) at the reference or at a horizon,
     that sample is dropped (`unavailable` / `stale`), not carried forward.
   * All four horizons are always reported side by side; there is no "best window" and no filter on the outcome.
-  * Every number carries its sample size n; below `MIN_SAMPLES` (30) it is flagged "insufficient data (<30)". A Wilson 95%
-    interval accompanies each hit rate. The legs of one card are not independent trials (a hawkish card has seven legs
-    that move on one cause), so `n_cards` is reported next to `n`.
+  * Every number carries its sample size; below `MIN_SAMPLES` (30) it is flagged "insufficient data (<30)". The trial is the
+    CARD (a hawkish card has seven legs that move on one cause): `n` is the number of cards, a card is a hit when the mean
+    directional return of its legs is positive, and the flag and the Wilson 95% interval use that n. Leg-level figures are
+    shown under `legs`, marked non-independent.
   * Cards are included once issued, including those later invalidated (`include_invalidated=false` removes them).
 """
 
@@ -103,22 +105,40 @@ def confidence_bucket(conf: Optional[float]) -> str:
 
 
 def summarize(returns: Sequence[float], card_ids: Optional[Sequence[str]] = None) -> dict:
-    """Sample size, hit rate (+ Wilson 95%), mean and median return for one group at one horizon."""
-    n = len(returns)
-    hits = sum(1 for r in returns if r > 0)
-    misses = sum(1 for r in returns if r < 0)
+    """
+    One group at one horizon. The independent trial is the CARD, not the leg: a hawkish card has seven legs that move on one
+    cause. So each card contributes one return (the mean directional return of its legs in this group), and `n`, hit rate, its
+    Wilson 95% interval, mean/median and the `insufficient` flag all use those card-level trials. Leg-level figures are reported
+    under `legs`, labelled non-independent, with no interval, and they never clear the n < 30 flag.
+    Without `card_ids` every return is its own card.
+    """
+    n_legs = len(returns)
+    if card_ids is None:
+        card_returns = list(returns)
+    else:
+        by_card: Dict[str, List[float]] = defaultdict(list)
+        for cid, r in zip(card_ids, returns):
+            by_card[cid].append(r)
+        card_returns = [statistics.fmean(v) for v in by_card.values()]
+    n = len(card_returns)
+    hits = sum(1 for r in card_returns if r > 0)
+    misses = sum(1 for r in card_returns if r < 0)
     lo, hi = wilson_interval(hits, n)
-    out = {
-        "n": n, "n_cards": len(set(card_ids)) if card_ids is not None else None,
+    leg_hits = sum(1 for r in returns if r > 0)
+    return {
+        "n": n, "n_cards": n, "n_legs": n_legs,
         "hits": hits, "misses": misses, "flat": n - hits - misses,
         "hit_rate": round(hits / n, 4) if n else None,
         "hit_rate_ci95": [round(lo, 4), round(hi, 4)] if n else None,
-        "mean_return_pct": round(statistics.fmean(returns), 4) if n else None,
-        "median_return_pct": round(statistics.median(returns), 4) if n else None,
+        "mean_return_pct": round(statistics.fmean(card_returns), 4) if n else None,
+        "median_return_pct": round(statistics.median(card_returns), 4) if n else None,
         "insufficient": n < MIN_SAMPLES,
         "flag": INSUFFICIENT if n < MIN_SAMPLES else None,
+        "legs": {"n": n_legs, "hit_rate": round(leg_hits / n_legs, 4) if n_legs else None,
+                 "mean_return_pct": round(statistics.fmean(returns), 4) if n_legs else None,
+                 "independent": False,
+                 "note": "legs of one card share one cause: descriptive only, no interval, not a sample size"},
     }
-    return out
 
 
 def _group(rows: List[dict], key: Callable[[dict], str]) -> Dict[str, Dict[str, dict]]:
@@ -130,6 +150,17 @@ def _group(rows: List[dict], key: Callable[[dict], str]) -> Dict[str, Dict[str, 
         out[k] = {str(h): summarize([x["ret_pct"] for x in buckets[k].get(h, [])],
                                     [x["card_id"] for x in buckets[k].get(h, [])]) for h in HORIZONS_MIN}
     return out
+
+
+def _timing(rows: List[dict]) -> dict:
+    """Prices are taken from the publish time; `first_seen_ms` is when the story arrived. The gap is our own delay."""
+    delays: Dict[str, float] = {}
+    for r in rows:
+        if r.get("first_seen_ms") is not None and r.get("signal_ms") is not None:
+            delays[r["card_id"]] = (r["signal_ms"] - r["first_seen_ms"]) / 1000.0
+    return {"reference": "card publish time (signal_ms)", "also_stored": "first_seen_ms", "n_cards": len(delays),
+            "median_publish_delay_sec": round(statistics.median(delays.values()), 3) if delays else None,
+            "max_publish_delay_sec": round(max(delays.values()), 3) if delays else None}
 
 
 def build_report(rows: List[dict], coverage: dict, include_invalidated: bool = True, since_ms: Optional[float] = None,
@@ -146,13 +177,14 @@ def build_report(rows: List[dict], coverage: dict, include_invalidated: bool = T
         "by_asset": _group(rows, lambda r: r["asset"]),
         "by_origin": _group(rows, lambda r: r.get("origin") or "unknown"),
         "coverage": coverage,
+        "timing": _timing(rows),
         "method": [
-            "Reference price: close of the last 1-minute bar completed at the card's timestamp; forward price: same rule at +1/+5/+15/+60 min.",
+            "Reference price: close of the last 1-minute bar completed at the card's publish time (first_seen_ms is kept alongside); forward price: same rule at +1/+5/+15/+60 min.",
             "Return is in the signalled direction, in percent; a positive return is a hit. For the US 10y it is the relative change of the yield level.",
             "Assets without a free price feed (US 2y yield, non-US yields) are unpriced and excluded; WATCH legs have no direction and are excluded.",
             "Samples whose nearest completed bar is stale (market closed, feed gap) are dropped, not filled.",
-            "All horizons are shown; nothing is selected by outcome. Legs of one card share one cause: compare n_cards, not only n.",
-            f"Groups with fewer than {MIN_SAMPLES} samples are flagged '{INSUFFICIENT}'. hit_rate_ci95 is a Wilson interval.",
+            "All horizons are shown; nothing is selected by outcome. The trial is the card: a card is a hit when the mean directional return of its legs is positive; leg-level figures (`legs`) are not independent.",
+            f"Groups with fewer than {MIN_SAMPLES} cards are flagged '{INSUFFICIENT}'. hit_rate_ci95 is a Wilson interval.",
         ],
     }
 
@@ -201,6 +233,7 @@ class TrackRecorder:
         if event.get("type") != "card":
             return
         card = event["card"]
+        publish_ms = float(event.get("ts_ms") or card["created_ms"])        # when the card was published, not when the story arrived
         legs = []
         for leg in card.get("assets", []):
             if leg["direction"] not in ("UP", "DOWN"):
@@ -210,7 +243,7 @@ class TrackRecorder:
             else:
                 status, reason = "pending", None
             legs.append({"card_id": card["id"], "asset": leg["asset"], "direction": leg["direction"],
-                         "signal_ms": card["created_ms"], "category": card.get("category"),
+                         "signal_ms": publish_ms, "first_seen_ms": card["created_ms"], "category": card.get("category"),
                          "source": card.get("source_label") or card.get("source"), "origin": card.get("origin"),
                          "confidence": card.get("confidence"), "conviction": leg.get("conviction"),
                          "status": status, "reason": reason})

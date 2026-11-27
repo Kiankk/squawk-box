@@ -54,15 +54,34 @@ def test_directional_return_signs():
 # ─── statistics ───────────────────────────────────────────────────────
 
 def test_summarize_counts_hits_flats_and_flags_small_samples():
-    s = tr.summarize([1.0, -1.0, 0.0, 2.0], ["a", "a", "b", "c"])
-    assert (s["n"], s["hits"], s["misses"], s["flat"], s["n_cards"]) == (4, 2, 1, 1, 3)
-    assert s["hit_rate"] == 0.5 and s["median_return_pct"] == 0.5 and s["mean_return_pct"] == pytest.approx(0.5)
+    s = tr.summarize([1.0, -1.0, 0.0, 2.0], ["a", "a", "b", "c"])      # card a: mean 0 (flat), b flat, c a hit
+    assert (s["n"], s["hits"], s["misses"], s["flat"], s["n_cards"], s["n_legs"]) == (3, 1, 0, 2, 3, 4)
+    assert s["legs"]["n"] == 4 and s["legs"]["hit_rate"] == 0.5 and s["legs"]["independent"] is False
+    assert s["hit_rate"] == pytest.approx(1 / 3, abs=1e-4) and s["median_return_pct"] == 0.0 and s["mean_return_pct"] == pytest.approx(0.6667, abs=1e-3)
     assert s["insufficient"] is True and s["flag"] == "insufficient data (<30)"
     thirty = tr.summarize([1.0] * 30)
     assert thirty["insufficient"] is False and thirty["flag"] is None
     assert tr.summarize([29 * 1.0][:0] + [1.0] * 29)["flag"] == "insufficient data (<30)"
     empty = tr.summarize([])
     assert empty["n"] == 0 and empty["hit_rate"] is None and empty["hit_rate_ci95"] is None and empty["insufficient"]
+
+
+def test_many_legs_of_few_cards_never_clear_the_insufficient_flag():
+    ids = [f"c{i % 4}" for i in range(40)]                                # 40 legs, 4 cards
+    s = tr.summarize([0.1] * 40, ids)
+    assert s["n_legs"] == 40 and s["n"] == s["n_cards"] == 4
+    assert s["insufficient"] is True and s["flag"] == "insufficient data (<30)"
+    lo, hi = s["hit_rate_ci95"]
+    assert (lo, hi) == tuple(round(x, 4) for x in tr.wilson_interval(4, 4))          # interval from 4 trials, not 40
+    assert hi - lo > 0.3
+    many = tr.summarize([0.1] * 30, [f"c{i}" for i in range(30)])
+    assert many["insufficient"] is False
+
+
+def test_card_is_a_hit_when_its_legs_net_positive():
+    s = tr.summarize([1.0, 1.0, -0.5, -2.0], ["a", "a", "a", "b"])                  # a: mean +0.5 hit, b: -2 miss
+    assert (s["hits"], s["misses"], s["n"]) == (1, 1, 2)
+    assert s["legs"]["hit_rate"] == 0.5
 
 
 def test_wilson_interval_is_wide_for_small_n_and_contains_the_rate():
@@ -94,7 +113,7 @@ def test_report_groups_every_horizon_and_never_selects():
     assert rep["by_category"]["FED_SPEAK"]["5"]["hits"] == 23 and rep["by_category"]["GEO_RISK"]["5"]["n"] == 0
     assert set(rep["by_confidence"]) == {"0.60-0.70", ">=0.80"} and set(rep["by_asset"]) == {"DXY", "GOLD"}
     assert "best" not in str(rep.keys()) and rep["min_samples"] == 30
-    assert any("n_cards" in m for m in rep["method"])
+    assert any("trial is the card" in m for m in rep["method"])
 
 
 # ─── parsers (shapes verified against the live endpoints) ─────────────
@@ -163,12 +182,12 @@ async def rec(tmp_path):
     await db.close()
 
 
-def card_event(cid="c1", assets=(("DXY", "UP"),), created=T0, category="FED_SPEAK", conf=0.7, source="Fed"):
+def card_event(cid="c1", assets=(("DXY", "UP"),), created=T0, category="FED_SPEAK", conf=0.7, source="Fed", published=None):
     legs = [sc.make_leg(a, d) for a, d in assets]
     card = sc.SignalCard(id=cid, created_ms=created, headline="h", category=category, origin="rules", assets=legs,
                          thesis="t", horizon="immediate", confidence=conf,
                          invalidation={"text": "x", "window_min": 30, "expires_ms": created + 1}, source_label=source)
-    return {"seq": 1, "type": "card", "ts_ms": created, "card": card.to_dict()}
+    return {"seq": 1, "type": "card", "ts_ms": created if published is None else published, "card": card.to_dict()}
 
 
 async def legs_of(rec):
@@ -215,6 +234,22 @@ async def test_nothing_resolves_before_the_horizon_and_horizons_resolve_independ
     r = await returns_of(rec)
     assert [x[1] for x in r] == ["ok", "ok", "stale", "stale"]
     assert (await legs_of(rec))[0]["status"] == "done"
+
+
+async def test_prices_are_measured_from_publish_time_and_first_seen_is_kept(rec):
+    pub = T0 + 3 * MIN                                                               # the story was first seen 3 min before publishing
+    await rec.on_card_event(card_event(published=pub))
+    cur = await rec.db._db.execute("SELECT signal_ms, first_seen_ms FROM track_legs")
+    row = dict(await cur.fetchone())
+    assert row == {"signal_ms": pub, "first_seen_ms": T0}
+    cur = await rec.db._db.execute("SELECT horizon_min, target_ms FROM track_returns ORDER BY horizon_min")
+    assert [(h, t) for h, t in await cur.fetchall()][0] == (1, pub + MIN)           # horizons run from publish, not from first sight
+    rec.provider.bars_by_asset["DXY"] = series([100.0, 100.0], start=-2) + [bar(0, 150.0), bar(2, 120.0), bar(3, 121.2)]
+    rec.clock.ms = pub + 2 * MIN
+    await rec.tick()
+    assert (await legs_of(rec))[0]["ref_price"] == 120.0 and (await returns_of(rec))[0][3] == pytest.approx(1.0)
+    rep = await rec.report()
+    assert rep["timing"]["median_publish_delay_sec"] == 180.0 and rep["timing"]["n_cards"] == 1
 
 
 async def test_reference_price_cannot_see_the_future_even_when_resolved_late(rec):

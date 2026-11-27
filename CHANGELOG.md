@@ -97,6 +97,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Track record clock and sample size.** Prices are now measured from the card's publish time (the card event's `ts_ms`) rather than
+  from when the story was first seen; `first_seen_ms` is stored per leg (additive migration) and the report's `timing` block shows the
+  publish delay. The trial is the card: `n`, the hit rate, its Wilson interval and the `insufficient data (<30)` flag use `n_cards` (a card
+  is a hit when the mean directional return of its legs is positive), so seven legs of one card can no longer clear the flag. Leg-level
+  numbers remain under `legs`, marked non-independent.
 - **Playbook precision.** A foreign central bank headline no longer gets US legs just because "U.S." or the Fed is mentioned (the Fed or
   US data must be the actor: `us_actors` / `us_reference` in `macro_playbook.toml`); `bank of ...` and `central bank` no longer name the
   `SECTOR:BANKS` leg; a politician demanding rate cuts ("Trump calls for rate cuts, attacks Powell") makes no monetary card and

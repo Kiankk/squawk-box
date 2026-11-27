@@ -222,7 +222,7 @@ card itself. The matching is lexical: a paraphrased denial with no shared names 
 `track_record.py` answers "how did the cards actually do?" with free public data and without flattering the result.
 
 ```
-card created at T (created_ms = when we first saw the story)
+card published at T (the card event's ts_ms; first_seen_ms = created_ms = when we first saw the story, stored and reported too)
   reference price = close of the last 1-minute bar COMPLETED at T          (bar ends <= T, nothing later is read)
   forward price   = same rule at T+1m, T+5m, T+15m, T+60m                   (resolved after the target + 20 s)
   return          = move in the signalled direction, in percent            (hit = return > 0)
@@ -239,9 +239,10 @@ card created at T (created_ms = when we first saw the story)
 * **Staleness.** If the last completed bar is older than `SQUAWK_TRACK_STALE_SEC` at the reference or at a horizon (market closed, gap)
   the sample is dropped as `stale` / `no reference price`, not carried forward.
 * **Aggregation.** `GET /api/track-record` always returns all four horizons for the overall figure and for each category, source,
-  confidence bucket, asset and origin, each with `n`, `n_cards`, hits / misses / flat, hit rate with a Wilson 95% interval, mean and median
-  return, and `flag: "insufficient data (<30)"` below 30 samples. No horizon or group is selected by outcome. The legs of one card
-  share one cause, so read `n_cards`. `include_invalidated=false` removes cards later invalidated; by default they stay in.
+  confidence bucket, asset and origin, each with `n` (= `n_cards`: the trial is the card, not the leg), hits / misses / flat, hit rate with a Wilson 95% interval, mean and
+  median return, and `flag: "insufficient data (<30)"` below 30 cards. A card is a hit when the mean directional return of its legs is
+  positive. Leg-level figures are under `legs` (`n_legs`-sized, `independent: false`, no interval) and never clear the flag. `timing`
+  reports the median publish delay (publish time minus `first_seen_ms`). No horizon or group is selected by outcome. `include_invalidated=false` removes cards later invalidated; by default they stay in.
 * **Limits.** 1-minute bars make the +1m horizon coarse (the reference can be up to a minute older than the story); a bar close is not
   an executable price; yields use a relative change, so means are not comparable across kinds of asset; the first live samples take
   weeks to reach n = 30 in any group.

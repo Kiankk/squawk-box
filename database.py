@@ -175,7 +175,8 @@ class TradingDatabase:
                 card_id TEXT NOT NULL,
                 asset TEXT NOT NULL,
                 direction TEXT NOT NULL,
-                signal_ms REAL NOT NULL,          -- the instant the reference price is taken at (card created_ms)
+                signal_ms REAL NOT NULL,          -- the instant the reference price is taken at (the card's publish time)
+                first_seen_ms REAL,               -- when the story first arrived (card created_ms); signal_ms - first_seen_ms is our delay
                 category TEXT, source TEXT, origin TEXT, confidence REAL, conviction TEXT,
                 status TEXT NOT NULL,             -- pending | done | failed | unpriced | untracked
                 reason TEXT,
@@ -218,6 +219,9 @@ class TradingDatabase:
         columns = {row[1] for row in await cursor.fetchall()}
         if "signal_source" not in columns:
             await self._db.execute("ALTER TABLE signals ADD COLUMN signal_source TEXT DEFAULT 'llm'")
+        cursor = await self._db.execute("PRAGMA table_info(track_legs)")
+        if "first_seen_ms" not in {row[1] for row in await cursor.fetchall()}:
+            await self._db.execute("ALTER TABLE track_legs ADD COLUMN first_seen_ms REAL")
 
     # ─── Signal cards ─────────────────────────────────────────
 
@@ -278,9 +282,9 @@ class TradingDatabase:
         for leg in legs:
             cur = await self._db.execute("""
                 INSERT OR IGNORE INTO track_legs
-                (card_id, asset, direction, signal_ms, category, source, origin, confidence, conviction, status, reason)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (leg["card_id"], leg["asset"], leg["direction"], leg["signal_ms"], leg.get("category"),
+                (card_id, asset, direction, signal_ms, first_seen_ms, category, source, origin, confidence, conviction, status, reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (leg["card_id"], leg["asset"], leg["direction"], leg["signal_ms"], leg.get("first_seen_ms"), leg.get("category"),
                   leg.get("source"), leg.get("origin"), leg.get("confidence"), leg.get("conviction"),
                   leg["status"], leg.get("reason")))
             if leg["status"] == "pending" and cur.rowcount:
@@ -331,7 +335,7 @@ class TradingDatabase:
         `since_ms` / `until_ms` bound the cards' signal time: [since, until)."""
         sql = """
             SELECT r.card_id, r.asset, r.horizon_min, r.ret_pct, l.category, l.source, l.origin, l.confidence,
-                   l.conviction, l.direction, l.signal_ms, c.status AS card_status
+                   l.conviction, l.direction, l.signal_ms, l.first_seen_ms, c.status AS card_status
             FROM track_returns r
             JOIN track_legs l ON l.card_id = r.card_id AND l.asset = r.asset
             LEFT JOIN cards c ON c.id = r.card_id

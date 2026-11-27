@@ -24,7 +24,7 @@ const TrackView = (() => {
         const top = el('div', 'tr-hit', `${Math.round(stats.hit_rate * 100)}%`);
         const ci = stats.hit_rate_ci95;
         const sub = el('div', 'tr-sub',
-            `n=${stats.n} (${stats.n_cards} cards) · 95% ${Math.round(ci[0] * 100)}-${Math.round(ci[1] * 100)}%`);
+            `${stats.n} cards (${stats.n_legs} legs, not independent) · 95% ${Math.round(ci[0] * 100)}-${Math.round(ci[1] * 100)}%`);
         const ret = el('div', 'tr-sub', `mean ${fmtPct(stats.mean_return_pct)} · median ${fmtPct(stats.median_return_pct)}`);
         td.append(top, sub, ret);
         if (stats.insufficient) {
