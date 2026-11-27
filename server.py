@@ -22,7 +22,7 @@ from ingestion import (
     Headline, headline_queue, trading_queue, confirmation_queue,
     rss_ingester, sources_snapshot,
 )
-from filters import analyze_headline
+from filters import analyze_headline_ex
 from tts_engine import synthesize_headline
 from llm_engine import get_llm_engine
 from signal_manager import get_signal_manager
@@ -486,7 +486,7 @@ async def startup():
     # ─── Launch Core Tasks ───────────────────────────────────
     asyncio.create_task(dispatcher())                              # Headlines → UI
     asyncio.create_task(confirmation_dispatcher())                 # Cross-source confirmations → UI
-    asyncio.create_task(rss_ingester(analyze_headline))            # All registry sources
+    asyncio.create_task(rss_ingester(analyze_headline_ex))            # All registry sources
 
     # ─── Initialize Live Price Feed ──────────────────────────
     from price_feed import get_price_feed
@@ -506,7 +506,7 @@ async def startup():
         try:
             from ingestion import telegram_ingester
             asyncio.create_task(
-                telegram_ingester(headline_queue, analyze_headline, int(api_id), api_hash)
+                telegram_ingester(headline_queue, analyze_headline_ex, int(api_id), api_hash)
             )
             logger.info("Telegram Ingester: ENABLED (skips itself if no authorized session)")
         except Exception as e:
