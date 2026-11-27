@@ -216,7 +216,7 @@ async def health():
         },
         "db": {"ok": db_ok},
         "executor": {
-            "mode": "PAPER" if cfg.PAPER_MODE else "LIVE",
+            "mode": _executor.mode if _executor else cfg.trading_mode(),
             "type": cfg.EXECUTOR_TYPE,
             "ready": _executor is not None,
         },
@@ -245,7 +245,7 @@ async def trading_status():
     llm = await get_llm_engine()
     return JSONResponse({
         "trading_enabled": _signal_manager.trading_enabled if _signal_manager else False,
-        "mode": "PAPER" if cfg.PAPER_MODE else "LIVE",
+        "mode": _executor.mode if _executor else cfg.trading_mode(),
         "executor": _executor.get_status() if _executor else {},
         "signal_manager": _signal_manager.stats if _signal_manager else {},
         "llm_engine": llm.stats if llm else {},
@@ -357,7 +357,7 @@ async def websocket_endpoint(ws: WebSocket):
                 "type": "trading_status",
                 "data": {
                     "enabled": _signal_manager.trading_enabled,
-                    "mode": "PAPER" if cfg.PAPER_MODE else "LIVE",
+                    "mode": _executor.mode,
                     "executor": _executor.get_status(),
                 }
             })
@@ -600,9 +600,11 @@ async def _startup():
     _signal_manager = get_signal_manager()
     _executor = create_executor()
     _executor.on_trade_event(_trade_event_callback)
+    if hasattr(_executor, "initialize"):
+        await _executor.initialize()                     # exchange executors: balance + position reconciliation
     await _signal_manager.load_state(_executor.equity)   # restore daily P&L / trade count
 
-    mode = "📝 PAPER" if cfg.PAPER_MODE else "🔴 LIVE"
+    mode = {"PAPER": "📝 PAPER", "TESTNET": "🧪 TESTNET"}.get(_executor.mode, "🔴 LIVE")
     logger.info(f"✓ Trading Engine: {mode} mode | Max positions: {cfg.MAX_OPEN_POSITIONS}")
 
     # ─── Initialize LLM Engine ───────────────────────────────

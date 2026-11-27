@@ -8,7 +8,8 @@ import trading_config
 @pytest.fixture
 def reload_cfg(monkeypatch):
     def _reload(**env):
-        for k in ("OLLAMA_URL", "OLLAMA_MODEL", "EXECUTOR", "BINANCE_API_KEY", "BINANCE_SECRET"):
+        for k in ("OLLAMA_URL", "OLLAMA_MODEL", "EXECUTOR", "BINANCE_API_KEY", "BINANCE_SECRET", "BINANCE_LIVE_CONFIRM",
+                  "LLM_PROVIDER", "MAX_DAILY_LOSS_USD", "MAX_DAILY_LOSS_PCT"):
             monkeypatch.delenv(k, raising=False)
         for k, v in env.items():
             monkeypatch.setenv(k, v)
@@ -41,8 +42,20 @@ def test_risk_config_is_sane():
         assert inst["max_position_usd"] > 0 and inst["stop_loss_pct"] > 0 and inst["symbol"], name
 
 
-def test_factory_never_returns_live_executor_in_paper_mode(reload_cfg):
-    import executor
-    reload_cfg(EXECUTOR="binance")
-    assert trading_config.PAPER_MODE is True
-    assert isinstance(executor.create_executor(), executor.PaperExecutor)
+def test_binance_executor_selected_but_never_live_without_confirmation(reload_cfg):
+    c = reload_cfg(EXECUTOR="binance")
+    assert c.PAPER_MODE is False and c.binance_is_live() is False and c.BINANCE_TESTNET is True
+    assert c.trading_mode() == "TESTNET"
+
+
+def test_live_requires_executor_and_exact_confirmation(reload_cfg):
+    assert reload_cfg(EXECUTOR="binance", BINANCE_LIVE_CONFIRM="I_UNDERSTAND_THE_RISK").binance_is_live() is True
+    assert reload_cfg(EXECUTOR="binance", BINANCE_LIVE_CONFIRM="yes").binance_is_live() is False
+    c = reload_cfg(BINANCE_LIVE_CONFIRM="I_UNDERSTAND_THE_RISK")             # confirmation alone is not enough
+    assert c.binance_is_live() is False and c.trading_mode() == "PAPER" and c.BINANCE_TESTNET is True
+
+
+def test_env_overrides_for_loss_limits_and_llm_provider(reload_cfg):
+    c = reload_cfg(MAX_DAILY_LOSS_USD="250", MAX_DAILY_LOSS_PCT="2.5", LLM_PROVIDER="OpenAI_Compatible")
+    assert c.MAX_DAILY_LOSS_USD == 250.0 and c.MAX_DAILY_LOSS_PCT == 2.5
+    assert c.LLM_PROVIDER == "openai_compatible"

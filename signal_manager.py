@@ -407,6 +407,11 @@ class SignalManager:
         self._daily_trade_count += 1
         self._cooldowns[instrument] = self._clock()
 
+    def adopt_position(self, instrument: str):
+        """Track a position that already existed (startup reconciliation) without counting it as a new trade."""
+        self._open_position_count += 1
+        self._open_instruments.add(instrument)
+
     def on_trade_closed(self, instrument: str, pnl: float):
         """Called when executor closes a trade."""
         self._open_position_count = max(0, self._open_position_count - 1)

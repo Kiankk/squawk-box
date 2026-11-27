@@ -39,8 +39,8 @@ LLM_REPROBE_SEC = 15           # minimum seconds between health re-probes while 
 # ═══════════════════════════════════════════════════════════════
 
 TRADING_ENABLED = True                          # Master kill switch
-PAPER_MODE = True                               # True = simulated, False = live broker
-EXECUTOR_TYPE = os.getenv("EXECUTOR", "paper")  # "paper" or "binance"
+EXECUTOR_TYPE = os.getenv("EXECUTOR", "paper").strip().lower()  # "paper" (default) or "binance"
+PAPER_MODE = EXECUTOR_TYPE != "binance"         # True = simulated fills, no exchange involved
 
 # ═══════════════════════════════════════════════════════════════
 #  Signal Thresholds
@@ -155,7 +155,26 @@ INSTRUMENT_CONFIG = {
 
 BINANCE_API_KEY = os.getenv("BINANCE_API_KEY", "")
 BINANCE_API_SECRET = os.getenv("BINANCE_SECRET", "")
-BINANCE_TESTNET = True  # Use testnet by default
+
+# Real money needs BOTH EXECUTOR=binance AND this exact confirmation string. Anything else
+# (including EXECUTOR=binance alone) talks to the Binance futures TESTNET (ccxt sandbox mode).
+BINANCE_LIVE_PHRASE = "I_UNDERSTAND_THE_RISK"
+BINANCE_LIVE_CONFIRM = os.getenv("BINANCE_LIVE_CONFIRM", "").strip()
+
+
+def binance_is_live() -> bool:
+    """True only when the operator explicitly opted in to real-money trading."""
+    return EXECUTOR_TYPE == "binance" and BINANCE_LIVE_CONFIRM == BINANCE_LIVE_PHRASE
+
+
+BINANCE_TESTNET = not binance_is_live()  # sandbox unless live is explicitly confirmed
+
+
+def trading_mode() -> str:
+    """PAPER (simulated), TESTNET (Binance sandbox) or LIVE (real money)."""
+    if EXECUTOR_TYPE != "binance":
+        return "PAPER"
+    return "LIVE" if binance_is_live() else "TESTNET"
 
 # ═══════════════════════════════════════════════════════════════
 #  Database

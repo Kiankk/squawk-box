@@ -635,7 +635,7 @@ function updateTradingStatus(data) {
     updateTradingToggle(data.enabled);
 
     if (data.mode) {
-        dom.tcMode.textContent = data.mode === 'PAPER' ? '📝 PAPER MODE' : '🔴 LIVE MODE';
+        dom.tcMode.textContent = data.mode === 'PAPER' ? '📝 PAPER MODE' : data.mode === 'TESTNET' ? '🧪 TESTNET MODE' : '🔴 LIVE MODE';
     }
 
     if (data.executor) {
@@ -660,7 +660,7 @@ async function fetchTradingStatus() {
         updateTradingToggle(data.trading_enabled);
         
         if (data.mode) {
-            dom.tcMode.textContent = data.mode === 'PAPER' ? '📝 PAPER MODE' : '🔴 LIVE MODE';
+            dom.tcMode.textContent = data.mode === 'PAPER' ? '📝 PAPER MODE' : data.mode === 'TESTNET' ? '🧪 TESTNET MODE' : '🔴 LIVE MODE';
         }
 
         // LLM status
