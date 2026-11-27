@@ -492,6 +492,10 @@ _SL_TYPE = "STOP_MARKET"
 _TP_TYPE = "TAKE_PROFIT_MARKET"
 
 
+# Stop / take-profit orders are algo orders on Binance (ccxt>=4.5): every cancel/fetch/list must say so.
+_ALGO_PARAMS = {'trigger': True}
+
+
 def _num(value, default: float = 0.0) -> float:
     try:
         return float(value) if value is not None else default
@@ -606,13 +610,21 @@ class BinanceExecutor(BaseExecutor):
         )
         return order.get('id')
 
-    async def _cancel_quiet(self, symbol: str, order_id: Optional[str]):
+    async def _cancel_quiet(self, symbol: str, order_id: Optional[str], algo: bool = True):
+        """Cancel without raising. Stop/take-profit orders are algo orders (ccxt>=4.5) and need trigger=True."""
         if not order_id:
             return
         try:
-            await self.exchange.cancel_order(order_id, symbol)
+            await self.exchange.cancel_order(order_id, symbol, _ALGO_PARAMS if algo else {})
         except Exception as e:                                   # already filled / cancelled / network
-            logger.debug(f"cancel {order_id} on {symbol}: {type(e).__name__}: {e}")
+            logger.warning(f"cancel {order_id} on {symbol} failed: {type(e).__name__}: {e}")
+
+    async def _cancel_all_algo(self, symbol: str):
+        """Sweep any leftover stop/take-profit (algo) orders on a symbol after the position is flat."""
+        try:
+            await self.exchange.cancel_all_orders(symbol, _ALGO_PARAMS)
+        except Exception as e:
+            logger.warning(f"cancel_all_orders(trigger) on {symbol} failed: {type(e).__name__}: {e}")
 
     async def _flatten(self, symbol: str, direction: str, amount: float) -> Optional[dict]:
         """Reduce-only market close of `amount`. Raises on exchange errors."""
@@ -714,7 +726,7 @@ class BinanceExecutor(BaseExecutor):
         """Locate reduce-only stop / take-profit orders for a position; place a stop if none exists."""
         ids: Dict[str, Optional[str]] = {"sl": None, "tp": None}
         try:
-            for o in await self.exchange.fetch_open_orders(pos.symbol):
+            for o in await self.exchange.fetch_open_orders(pos.symbol, None, None, _ALGO_PARAMS):
                 otype = str(o.get('type') or '').upper().replace(' ', '_')
                 reduce = o.get('reduceOnly') or (o.get('info') or {}).get('reduceOnly') in (True, 'true')
                 if not reduce:
@@ -766,7 +778,7 @@ class BinanceExecutor(BaseExecutor):
                 order = await self.exchange.fetch_order(order['id'], symbol)
             filled = _num(order.get('filled'))
             if filled <= 0:
-                await self._cancel_quiet(symbol, order.get('id'))
+                await self._cancel_quiet(symbol, order.get('id'), algo=False)
                 logger.error(f"Binance: entry for {signal.instrument} did not fill (status {order.get('status')})")
                 return None
             fill_price = _num(order.get('average')) or _num(order.get('price')) or price
@@ -855,6 +867,7 @@ class BinanceExecutor(BaseExecutor):
                 except Exception as e2:
                     logger.critical(f"UNPROTECTED POSITION {position.instrument}: close and re-protect failed: {e2}")
                 return None
+            await self._cancel_all_algo(position.symbol)
             exit_price = _num(order.get('average')) or _num(order.get('price')) or await self._last_price(position.symbol)
             return await self._book_close(position, exit_price, reason, self._fee_usdt(order))
         except Exception as e:
@@ -903,7 +916,7 @@ class BinanceExecutor(BaseExecutor):
             if not oid:
                 continue
             try:
-                o = await self.exchange.fetch_order(oid, position.symbol)
+                o = await self.exchange.fetch_order(oid, position.symbol, _ALGO_PARAMS)
             except Exception:
                 continue
             if str(o.get('status')) == 'closed' and _num(o.get('filled')) > 0:
@@ -911,6 +924,7 @@ class BinanceExecutor(BaseExecutor):
                 break
         for key in ("sl", "tp"):                                # no OCO on futures: cancel the survivor
             await self._cancel_quiet(position.symbol, ids.get(key))
+        await self._cancel_all_algo(position.symbol)
         if exit_price is None:
             try:
                 exit_price = await self._last_price(position.symbol)

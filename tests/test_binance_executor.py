@@ -20,6 +20,7 @@ class FakeExchange:
         self.contracts = 0.0                       # signed position size
         self.entry = 0.0
         self.created, self.cancelled = [], []
+        self.cancel_all_calls = []
         self.open_orders = {}                      # id -> order dict
         self.closed_orders = {}
         self.fail = {}                             # key -> Exception raised by that call
@@ -73,21 +74,37 @@ class FakeExchange:
             return {"id": oid, "status": "closed", "filled": float(amount), "average": self.price,
                     "fees": [{"currency": "USDT", "cost": 0.01}]}
         order = {"id": oid, "status": "open", "type": type_, "filled": 0.0, "reduceOnly": params.get("reduceOnly"),
-                 "stopPrice": params.get("stopPrice"), "symbol": symbol, "side": side}
+                 "stopPrice": params.get("stopPrice"), "symbol": symbol, "side": side,
+                 "algo": "stopPrice" in params}          # stop/TP market orders are algo orders (ccxt>=4.5)
         self.open_orders[oid] = order
-        return dict(order)
+        return {k: v for k, v in order.items() if k != "algo"}
 
-    async def cancel_order(self, oid, symbol):
+    def _check_algo(self, order, params):
+        """Binance algo orders are only visible to calls that pass {'trigger': True}, and vice versa."""
+        if bool(order.get("algo")) != bool((params or {}).get("trigger")):
+            raise Exception("Order does not exist (algo/regular endpoint mismatch)")
+
+    async def cancel_order(self, oid, symbol, params=None):
         self._maybe("cancel_order")
         if oid not in self.open_orders:
             raise Exception("Unknown order sent")
+        self._check_algo(self.open_orders[oid], params)
         self.cancelled.append(oid)
         del self.open_orders[oid]
 
-    async def fetch_order(self, oid, symbol):
+    async def cancel_all_orders(self, symbol, params=None):
+        self._maybe("cancel_all_orders")
+        self.cancel_all_calls.append((symbol, dict(params or {})))
+        for oid in [o for o, v in self.open_orders.items() if bool(v.get("algo")) == bool((params or {}).get("trigger"))]:
+            self.cancelled.append(oid)
+            del self.open_orders[oid]
+
+    async def fetch_order(self, oid, symbol, params=None):
         if oid in self.closed_orders:
+            self._check_algo(self.closed_orders[oid], params)
             return self.closed_orders[oid]
         if oid in self.open_orders:
+            self._check_algo(self.open_orders[oid], params)
             return self.open_orders[oid]
         raise Exception("Order does not exist")
 
@@ -99,9 +116,10 @@ class FakeExchange:
                         "side": "long" if self.contracts > 0 else "short", "entryPrice": self.entry})
         return out
 
-    async def fetch_open_orders(self, symbol=None):
+    async def fetch_open_orders(self, symbol=None, since=None, limit=None, params=None):
         self._maybe("fetch_open_orders")
-        return [dict(o) for o in self.open_orders.values()]
+        want = bool((params or {}).get("trigger"))
+        return [dict(o) for o in self.open_orders.values() if bool(o.get("algo")) == want]
 
     async def close(self):
         self.closed = True
@@ -451,7 +469,7 @@ async def test_reconcile_uses_db_row_and_existing_exchange_stop(env):
                      "take_profit": 105.0, "signal_id": "s9", "headline_text": "old headline", "entry_price": 100.0}]
     ex, fake = make(env)
     fake.preset_positions = [{"symbol": "BTC/USDT:USDT", "contracts": 1.0, "side": "long", "entryPrice": 100.0}]
-    fake.open_orders["pre1"] = {"id": "pre1", "type": "STOP_MARKET", "reduceOnly": True, "stopPrice": 97.5}
+    fake.open_orders["pre1"] = {"id": "pre1", "type": "STOP_MARKET", "reduceOnly": True, "stopPrice": 97.5, "algo": True}
     await ex.initialize()
     pos = ex.positions["bn_abc"]
     assert pos.stop_loss == 97.5 and pos.headline_text == "old headline"
@@ -501,3 +519,26 @@ async def test_factory_builds_binance_executor_on_testnet_with_keys(monkeypatch)
 def test_position_dataclass_unchanged():
     assert Position(id="p", signal_id="s", instrument="BTC", symbol="X", direction="LONG", entry_price=1, quantity=1,
                     position_usd=1, stop_loss=0.5, take_profit=2).to_dict()["trailing_active"] is False
+
+
+# ═══ algo (trigger) orders ═════════════════════════════════════════
+
+async def test_stop_orders_are_cancelled_fetched_and_listed_as_algo_orders(env):
+    ex, fake = make(env)
+    pos = await ex.execute_signal(tsig())
+    sl, tp = ex._orders[pos.id]["sl"], ex._orders[pos.id]["tp"]
+    assert fake.open_orders[sl]["algo"] and fake.open_orders[tp]["algo"]
+    await ex.close_position(pos.id, "MANUAL")
+    assert sl in fake.cancelled and tp in fake.cancelled                      # real cancels, not swallowed errors
+    assert not [o for o in fake.open_orders.values() if o.get("algo")]
+    assert ("BTC/USDT:USDT", {"trigger": True}) in fake.cancel_all_calls     # sweep after flattening
+
+
+async def test_cancel_failures_are_logged_at_warning(env, caplog):
+    import logging
+    ex, fake = make(env)
+    pos = await ex.execute_signal(tsig())
+    fake.fail["cancel_order"] = RuntimeError("boom")
+    with caplog.at_level(logging.WARNING):
+        await ex._cancel_quiet(pos.symbol, "whatever")
+    assert any(r.levelno >= logging.WARNING and "boom" in r.getMessage() for r in caplog.records)
