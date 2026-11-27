@@ -179,8 +179,9 @@ def test_api_key_required_when_configured(env, monkeypatch):
     assert remote.post("/api/trading/toggle", headers={"X-API-Key": "wrong"}).status_code == 401
     assert local.post("/api/trading/toggle").status_code == 401
     assert remote.post("/api/trading/toggle", headers={"X-API-Key": "s3cret"}).status_code == 200
-    # reads stay open
-    assert remote.get("/api/stats").status_code == 200
+    # dashboard reads need the key too (the paid card feed)
+    assert remote.get("/api/stats").status_code == 401
+    assert remote.get("/api/stats", headers={"X-API-Key": "s3cret"}).status_code == 200
 
 
 def test_cors_locked_to_configured_origins(local):
@@ -269,3 +270,52 @@ def test_websocket_rejects_non_allowlisted_origin(local):
             ws.receive_json()
     with local.websocket_connect("/ws", headers={"Origin": "http://127.0.0.1:8000"}) as ws:
         assert ws.receive_json()["type"] in ("init", "stats")
+
+
+# ─── Read-route auth (SQUAWK_API_KEY / SQUAWK_REQUIRE_AUTH_READS) ───
+
+READ_PATHS = ["/api/cards", "/api/track-record", "/api/briefing?format=json", "/api/headlines", "/api/releases",
+              "/api/watchlist", "/api/stats"]
+
+
+def test_reads_require_key_when_api_key_configured(remote, monkeypatch):
+    monkeypatch.setenv("SQUAWK_API_KEY", "s3cret")
+    for p in READ_PATHS:
+        assert remote.get(p).status_code == 401, p
+        assert remote.get(p, headers={"X-API-Key": "wrong"}).status_code == 401, p
+    assert remote.get("/api/stats", headers={"X-API-Key": "s3cret"}).status_code == 200
+    assert remote.get("/api/health").status_code == 200       # probes stay open
+    assert remote.get("/").status_code == 200                 # the dashboard shell holds no data
+
+
+def test_reads_require_key_with_flag_and_no_key(remote, local, monkeypatch):
+    monkeypatch.setenv("SQUAWK_REQUIRE_AUTH_READS", "1")
+    assert remote.get("/api/cards").status_code == 401
+    assert local.get("/api/stats").status_code == 200         # no key configured: localhost only
+
+
+def test_reads_open_by_default(remote):
+    assert remote.get("/api/stats").status_code == 200
+
+
+def test_websocket_requires_key(env, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+    monkeypatch.setenv("SQUAWK_API_KEY", "s3cret")
+    c = TestClient(server.app, client=("203.0.113.9", 50000))
+    with pytest.raises(WebSocketDisconnect):
+        with c.websocket_connect("/ws") as ws:
+            ws.send_text("ping")
+            ws.receive_json()
+    with c.websocket_connect("/ws") as ws:
+        ws.send_text('{"type": "auth", "key": "s3cret"}')
+        assert ws.receive_json()["type"] in ("init", "cards_init", "stats")
+    with c.websocket_connect("/ws", headers={"X-API-Key": "s3cret"}) as ws:
+        assert ws.receive_json()["type"] in ("init", "cards_init", "stats")
+
+
+def test_dashboard_js_sends_key():
+    import pathlib
+    root = pathlib.Path(server.STATIC_DIR)
+    assert "X-API-Key" in (root / "auth.js").read_text(encoding="utf-8")
+    assert "auth.js" in (root / "index.html").read_text(encoding="utf-8")
+    assert "type: 'auth'" in (root / "app.js").read_text(encoding="utf-8")

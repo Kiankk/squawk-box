@@ -165,6 +165,9 @@ function connectWebSocket() {
     state.ws.onopen = () => {
         setConnectionStatus(true);
         state.reconnectDelay = 1000;
+        // When the server requires the key for reads, the first message authenticates the socket (ignored otherwise).
+        const wsKey = (window.squawkStoredKey && window.squawkStoredKey()) || '';
+        if (wsKey) state.ws.send(JSON.stringify({ type: 'auth', key: wsKey }));
         console.log('[WS] Connected');
     };
 

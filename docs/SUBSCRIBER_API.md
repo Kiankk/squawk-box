@@ -2,7 +2,7 @@
 
 Key-authenticated access to the signal cards for people and systems that do not use the dashboard: polling, a live
 Server-Sent Events stream and signed webhooks. Cards are described in [ARCHITECTURE.md](ARCHITECTURE.md#signal-cards); how they
-performed is at `GET /api/track-record` (not key-protected, like the other read endpoints of the dashboard).
+performed is at `GET /api/track-record` (a dashboard route: open on localhost, key-protected once `SQUAWK_API_KEY` is set).
 
 Nothing here is investment advice or a promise about accuracy, latency or availability. Cards are rule-of-thumb and model
 estimates; read the track record and its sample sizes before relying on them.
@@ -167,3 +167,18 @@ headline's tone, or `WATCH`) even when no market category matched it. Upper-case
 | `conflicts[]`, `challenges[]` | Recent opposing cards on the same asset; weaker-source contradictions |
 | `status`, `invalidated_at`, `invalidated_by` | `active` or `invalidated`, with the headline that retracted or contradicted it |
 | `playbook`, `extra` | Rules cards: the theme and trigger ids. Release cards: the parsed release. Filing cards: the 8-K items, severity and lean. Watchlist and filing cards: `watchlist_hits`. |
+
+## Exposing the server publicly
+
+The dashboard routes (`/api/cards`, `/api/briefing`, `/api/track-record`, `/ws`, ...) are the operator's own view. Before the server is reachable
+from anywhere other than this machine, either set `SQUAWK_API_KEY` (every dashboard read route and `/ws` then require it) or, better, publish
+only `/api/v1` through the reverse proxy and keep everything else private. An nginx allowlist:
+
+```nginx
+location /api/v1/ {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_buffering off;            # keeps the SSE stream live
+    proxy_read_timeout 1h;
+}
+location / { return 404; }          # dashboard, /ws and the other /api routes stay private
+```

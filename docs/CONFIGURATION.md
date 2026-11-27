@@ -15,7 +15,8 @@ read from the environment are edited in the file.
 |---|---|---|
 | `SQUAWK_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` in Docker). |
 | `SQUAWK_PORT` | `8000` | Bind port. |
-| `SQUAWK_API_KEY` | empty | When set, mutating endpoints (`/api/trading/toggle`, `/close-all`, `/close/{id}`) require header `X-API-Key`. When empty they only accept requests from localhost that also send `X-Requested-With: squawkbox` and, if present, an allowlisted/localhost `Origin`/`Referer`; the `/ws` handshake rejects other origins. Set it before exposing the server. |
+| `SQUAWK_API_KEY` | empty | When set, mutating endpoints (`/api/trading/toggle`, `/close-all`, `/close/{id}`) require header `X-API-Key`. When empty they only accept requests from localhost that also send `X-Requested-With: squawkbox` and, if present, an allowlisted/localhost `Origin`/`Referer`; the `/ws` handshake rejects other origins. Set it before exposing the server. Setting it also makes every dashboard read route (`GET /api/*` except `/api/health` and `/api/v1`) and `/ws` require the key (header `X-API-Key`; `/ws` accepts it as a header or as a first message `{"type":"auth","key":"..."}`). The dashboard uses the key stored in `localStorage` (`squawk_api_key`). |
+| `SQUAWK_REQUIRE_AUTH_READS` | empty | `1` makes the dashboard read routes and `/ws` require authentication even without `SQUAWK_API_KEY` (then only localhost passes). Default behaviour on localhost is unchanged. |
 | `SQUAWK_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated allowed browser origins. |
 | `SQUAWK_DB_PATH` | `trading.db` next to `trading_config.py` | SQLite file. Docker sets `/data/trading.db`. |
 

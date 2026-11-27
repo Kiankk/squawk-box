@@ -585,7 +585,8 @@ async def test_dashboard_endpoints_keep_their_csrf_and_key_rules(env, monkeypatc
         assert (await local.post("/api/trading/toggle", json={"enabled": False}, headers=bearer(key))).status_code == 403
         monkeypatch.setenv("SQUAWK_API_KEY", "dashboard-secret")
         assert (await local.post("/api/trading/toggle", json={"enabled": False}, headers={"X-API-Key": key})).status_code == 401
-        assert (await local.get("/api/headlines")).status_code == 200                                             # reads stay open
+        assert (await local.get("/api/headlines")).status_code == 401                                             # reads need the key too
+        assert (await local.get("/api/headlines", headers={"X-API-Key": "dashboard-secret"})).status_code == 200
     finally:
         await local.aclose()
 

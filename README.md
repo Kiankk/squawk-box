@@ -162,7 +162,7 @@ Sources live in `sources.py` with a reliability weight and poll interval. Offici
 - **Exchange-side protection.** Stops and targets are placed on the exchange and exits are reduce-only.
 - **The exchange code is tested against fake exchanges only.** Run it on the testnet for a good while before you consider real money.
 - **The model is not trusted.** Confidence is validated, unknown instruments are rejected, and fallback signals cannot trade at default settings.
-- The default server binds to `127.0.0.1`. Put it behind TLS and set `SQUAWK_API_KEY` before exposing it anywhere.
+- The default server binds to `127.0.0.1`. Put it behind TLS and set `SQUAWK_API_KEY` before exposing it anywhere: with the key set, the card feed, briefing, track record and `/ws` need it too. To serve subscribers publicly, expose only `/api/v1` through a reverse proxy (see `docs/SUBSCRIBER_API.md`).
 
 ---
 

@@ -18,6 +18,7 @@ from typing import List, Optional, Set
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from starlette.requests import HTTPConnection
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -86,7 +87,41 @@ async def lifespan(_app: FastAPI):
         await _shutdown()
 
 
-app = FastAPI(title="Squawk Box", version=VERSION, lifespan=lifespan)
+def _reads_require_auth() -> bool:
+    """Dashboard read routes and /ws need the key when SQUAWK_API_KEY is set or SQUAWK_REQUIRE_AUTH_READS is on."""
+    if os.getenv("SQUAWK_API_KEY", "").strip():
+        return True
+    return os.getenv("SQUAWK_REQUIRE_AUTH_READS", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _read_key_valid(provided: Optional[str], host: str = "") -> bool:
+    configured = os.getenv("SQUAWK_API_KEY", "").strip()
+    if configured:
+        return bool(provided) and secrets.compare_digest(provided, configured)
+    return host in LOCAL_HOSTS        # SQUAWK_REQUIRE_AUTH_READS without a key: localhost only
+
+
+_OPEN_API_PATHS = ("/api/health",)
+
+
+async def require_read_access(conn: HTTPConnection):
+    """
+    Global guard for the dashboard's GET /api/* routes (the paid card feed, briefing, track record, ...).
+    /api/v1 has its own per-subscriber keys, /api/health stays open for probes, and the websocket authenticates itself.
+    """
+    if conn.scope.get("type") != "http" or conn.scope.get("method") not in ("GET", "HEAD"):
+        return
+    path = conn.url.path
+    if not path.startswith("/api/") or path.startswith("/api/v1/") or path in _OPEN_API_PATHS:
+        return
+    if not _reads_require_auth():
+        return
+    host = conn.client.host if conn.client else ""
+    if not _read_key_valid(conn.headers.get("x-api-key"), host):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+
+
+app = FastAPI(title="Squawk Box", version=VERSION, lifespan=lifespan, dependencies=[Depends(require_read_access)])
 
 
 # ─── CORS: locked to configured origins (default: the local dashboard) ───
@@ -528,6 +563,21 @@ async def websocket_endpoint(ws: WebSocket):
         await ws.close(code=1008)
         return
     await ws.accept()
+    if _reads_require_auth():
+        host = ws.client.host if ws.client else ""
+        provided = ws.headers.get("x-api-key")
+        ok = _read_key_valid(provided, host) if provided else False
+        if not ok:
+            # No key in the handshake: the first message must be {"type": "auth", "key": "..."} (browsers cannot set headers).
+            try:
+                first = await asyncio.wait_for(ws.receive_text(), timeout=WS_AUTH_TIMEOUT_SEC)
+                msg = json.loads(first)
+                ok = isinstance(msg, dict) and msg.get("type") == "auth" and _read_key_valid(str(msg.get("key") or ""), host)
+            except Exception:
+                ok = False
+        if not ok:
+            await ws.close(code=1008)
+            return
     connected_clients.add(ws)
     logger.info(f"Client connected ({len(connected_clients)} total)")
 
@@ -572,6 +622,7 @@ async def websocket_endpoint(ws: WebSocket):
 
 
 WS_SEND_TIMEOUT_SEC = 2.0
+WS_AUTH_TIMEOUT_SEC = 5.0
 
 
 async def _send_to_all(message: str):

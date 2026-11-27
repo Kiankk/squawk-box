@@ -97,6 +97,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The paid card feed was readable without a key.** `GET /api/cards`, `/api/briefing`, `/api/track-record` and the other dashboard read routes, plus the `/ws` card feed, now require `X-API-Key` when `SQUAWK_API_KEY` is set (or `SQUAWK_REQUIRE_AUTH_READS=1`). `/ws` takes the key as a header or a first `{"type":"auth"}` message; the dashboard sends its stored key. `/api/health` stays open. Default localhost behaviour is unchanged.
+
 - **Binance algo orders.** Stop and take-profit orders are algo orders in ccxt>=4.5; cancel, fetch and list now pass
   `{'trigger': True}`, leftover algo orders are swept after a flatten, and cancel failures log at warning. `ccxt` is
   pinned to `>=4.5.37`.
