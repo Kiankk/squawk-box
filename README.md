@@ -132,7 +132,7 @@ Position sizing scales with model confidence — small, medium, or large.
 |---|---|
 | `GET /api/health` | uptime, ingester status, Ollama reachability, DB, executor mode |
 | `GET /api/sources` | source registry with per-source health (last ok/error, items, failures) |
-| `POST /api/trading/toggle`, `/close-all`, `/close/{id}` | require `X-API-Key` when `SQUAWK_API_KEY` is set, otherwise localhost only |
+| `POST /api/trading/toggle`, `/close-all`, `/close/{id}` | require `X-API-Key` when `SQUAWK_API_KEY` is set, otherwise localhost only and the request must send `X-Requested-With: squawkbox` (cross-origin `Origin`/`Referer` values are refused). `toggle` takes `{"enabled": true|false}` |
 
 Sources live in `sources.py` (id, reliability weight, poll interval); disable any with `SQUAWK_DISABLED_SOURCES`.
 Telegram is optional: without credentials the server starts normally. The server binds to `127.0.0.1` by default (`SQUAWK_HOST`).

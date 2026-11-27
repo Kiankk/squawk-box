@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 - **Binance algo orders.** Stop and take-profit orders are algo orders in ccxt>=4.5; cancel, fetch and list now pass
   `{'trigger': True}`, leftover algo orders are swept after a flatten, and cancel failures log at warning. `ccxt` is
   pinned to `>=4.5.37`.
+- **CSRF on mutating endpoints.** Without an API key, `toggle`, `close-all` and `close/{id}` now also require
+  `X-Requested-With: squawkbox` and an allowlisted/localhost `Origin`/`Referer`; `/ws` refuses non-allowlisted origins.
+  `toggle` accepts `{"enabled": bool}`. The dashboard sends the header.
+
 
 ## [2.2.0]
 

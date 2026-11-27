@@ -15,7 +15,7 @@ read from the environment are edited in the file.
 |---|---|---|
 | `SQUAWK_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` in Docker). |
 | `SQUAWK_PORT` | `8000` | Bind port. |
-| `SQUAWK_API_KEY` | empty | When set, mutating endpoints (`/api/trading/toggle`, `/close-all`, `/close/{id}`) require header `X-API-Key`. When empty they only accept requests from localhost. Set it before exposing the server. |
+| `SQUAWK_API_KEY` | empty | When set, mutating endpoints (`/api/trading/toggle`, `/close-all`, `/close/{id}`) require header `X-API-Key`. When empty they only accept requests from localhost that also send `X-Requested-With: squawkbox` and, if present, an allowlisted/localhost `Origin`/`Referer`; the `/ws` handshake rejects other origins. Set it before exposing the server. |
 | `SQUAWK_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated allowed browser origins. |
 | `SQUAWK_DB_PATH` | `trading.db` next to `trading_config.py` | SQLite file. Docker sets `/data/trading.db`. |
 

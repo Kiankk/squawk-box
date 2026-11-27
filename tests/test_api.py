@@ -84,12 +84,18 @@ def env(monkeypatch):
 
 @pytest.fixture
 def local(env):
+    return TestClient(server.app, client=("127.0.0.1", 50000), headers={"X-Requested-With": "squawkbox"})
+
+
+@pytest.fixture
+def bare_local(env):
+    """Localhost client that does NOT send the custom CSRF header (like a cross-site form post)."""
     return TestClient(server.app, client=("127.0.0.1", 50000))
 
 
 @pytest.fixture
 def remote(env):
-    return TestClient(server.app, client=("203.0.113.9", 50000))
+    return TestClient(server.app, client=("203.0.113.9", 50000), headers={"X-Requested-With": "squawkbox"})
 
 
 def test_read_endpoints_open_to_everyone(remote):
@@ -213,3 +219,53 @@ async def test_shutdown_cancels_background_tasks(env, monkeypatch):
 def test_on_event_not_used():
     import inspect
     assert "on_event" not in inspect.getsource(server)
+
+
+# ═══ CSRF / cross-origin protection ════════════════════════════════
+
+_MUTATING = ["/api/trading/toggle", "/api/trading/close-all", "/api/trading/close/pos_x"]
+_FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+
+
+@pytest.mark.parametrize("path", _MUTATING)
+def test_evil_origin_form_post_is_rejected(path, bare_local, env):
+    mgr, _ = env
+    before = mgr.trading_enabled
+    r = bare_local.post(path, headers={"Origin": "http://evil.example", **_FORM}, content="x=1")
+    assert r.status_code == 403
+    assert mgr.trading_enabled == before
+
+
+@pytest.mark.parametrize("path", _MUTATING)
+def test_form_post_without_custom_header_is_rejected_even_without_origin(path, bare_local):
+    assert bare_local.post(path, headers=_FORM, content="x=1").status_code == 403
+    assert bare_local.post(path).status_code == 403
+
+
+@pytest.mark.parametrize("path", _MUTATING)
+def test_custom_header_with_evil_origin_is_rejected(path, local):
+    assert local.post(path, headers={"Origin": "http://evil.example"}).status_code == 403
+    assert local.post(path, headers={"Referer": "http://evil.example/x"}).status_code == 403
+
+
+def test_allowlisted_origin_with_header_is_accepted(local):
+    r = local.post("/api/trading/close-all", headers={"Origin": "http://localhost:8000"})
+    assert r.status_code == 200
+
+
+def test_toggle_accepts_explicit_enabled_flag(local, env):
+    mgr, _ = env
+    assert local.post("/api/trading/toggle", json={"enabled": False}).json() == {"trading_enabled": False}
+    assert local.post("/api/trading/toggle", json={"enabled": False}).json() == {"trading_enabled": False}
+    assert local.post("/api/trading/toggle", json={"enabled": True}).json() == {"trading_enabled": True}
+    assert mgr.trading_enabled is True
+    assert local.post("/api/trading/toggle", json={"enabled": "yes"}).status_code == 422
+
+
+def test_websocket_rejects_non_allowlisted_origin(local):
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect):
+        with local.websocket_connect("/ws", headers={"Origin": "http://evil.example"}) as ws:
+            ws.receive_json()
+    with local.websocket_connect("/ws", headers={"Origin": "http://127.0.0.1:8000"}) as ws:
+        assert ws.receive_json()["type"] in ("init", "stats")

@@ -565,10 +565,18 @@ function storedApiKey() {
     try { return localStorage.getItem('squawk_api_key') || ''; } catch (e) { return ''; }
 }
 
-async function apiPost(url) {
+async function apiPost(url, body) {
     const send = () => {
         const key = storedApiKey();
-        return fetch(url, { method: 'POST', headers: key ? { 'X-API-Key': key } : {} });
+        // X-Requested-With is a custom header a cross-site HTML form cannot send: the server requires it.
+        const headers = { 'X-Requested-With': 'squawkbox' };
+        if (key) headers['X-API-Key'] = key;
+        const init = { method: 'POST', headers };
+        if (body !== undefined) {
+            headers['Content-Type'] = 'application/json';
+            init.body = JSON.stringify(body);
+        }
+        return fetch(url, init);
     };
     let resp = await send();
     if (resp.status === 401) {
@@ -583,7 +591,7 @@ async function apiPost(url) {
 
 dom.tradingToggleBtn.addEventListener('click', async () => {
     try {
-        const resp = await apiPost('/api/trading/toggle');
+        const resp = await apiPost('/api/trading/toggle', { enabled: !state.tradingEnabled });
         const data = await resp.json();
         if (resp.ok) updateTradingToggle(data.trading_enabled);
         else console.warn('Toggle trading rejected:', data.detail || resp.status);

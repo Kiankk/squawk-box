@@ -15,6 +15,7 @@ import time
 from datetime import datetime
 from collections import deque
 from typing import List, Optional, Set
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -87,7 +88,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
     allow_methods=["GET", "POST"],
-    allow_headers=["X-API-Key", "Content-Type"],
+    allow_headers=["X-API-Key", "Content-Type", "X-Requested-With"],
 )
 
 
@@ -95,11 +96,33 @@ app.add_middleware(
 LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 
+CSRF_HEADER = "x-requested-with"
+CSRF_VALUE = "squawkbox"
+
+
+def _origin_allowed(origin: str) -> bool:
+    """An Origin/Referer is acceptable if it is a configured CORS origin or any localhost origin."""
+    if not origin:
+        return True
+    origin = origin.strip()
+    if origin in _cors_origins():
+        return True
+    try:
+        parsed = urlparse(origin)
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and (parsed.hostname or "") in LOCAL_HOSTS
+
+
 async def require_write_access(request: Request, x_api_key: Optional[str] = Header(default=None)):
     """
     Guard for endpoints that change trading state.
-    SQUAWK_API_KEY set   -> request must carry a matching X-API-Key header.
-    SQUAWK_API_KEY unset -> only requests from localhost are allowed.
+    SQUAWK_API_KEY set   -> request must carry a matching X-API-Key header (a custom header that a
+                            cross-site HTML form cannot send).
+    SQUAWK_API_KEY unset -> request must come from localhost AND carry `X-Requested-With: squawkbox`
+                            (also unsendable by cross-site forms) AND, if the browser sent an Origin or
+                            Referer, it must be an allowlisted/localhost origin. The client IP alone is not
+                            enough: a malicious page open in the local browser also connects from localhost.
     """
     configured = os.getenv("SQUAWK_API_KEY", "").strip()
     if configured:
@@ -112,6 +135,12 @@ async def require_write_access(request: Request, x_api_key: Optional[str] = Head
             status_code=403,
             detail="Set SQUAWK_API_KEY to use this endpoint from a non-local address",
         )
+    for name in ("origin", "referer"):
+        value = request.headers.get(name)
+        if value and not _origin_allowed(value):
+            raise HTTPException(status_code=403, detail=f"Cross-origin request refused ({name})")
+    if request.headers.get(CSRF_HEADER, "").strip().lower() != CSRF_VALUE and not x_api_key:
+        raise HTTPException(status_code=403, detail=f"Missing {CSRF_HEADER}: {CSRF_VALUE} header")
 
 # ─── State ──────────────────────────────────────────────────────
 recent_headlines: deque = deque(maxlen=200)
@@ -293,11 +322,21 @@ async def get_performance():
 
 
 @app.post("/api/trading/toggle", dependencies=[Depends(require_write_access)])
-async def toggle_trading():
-    """Enable/disable auto-trading."""
+async def toggle_trading(request: Request):
+    """Enable/disable auto-trading. Body {"enabled": bool} sets it; an empty body flips it (legacy)."""
     global _signal_manager
+    desired: Optional[bool] = None
+    raw = await request.body()
+    if raw.strip():
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Body must be JSON like {\"enabled\": true}")
+        if not isinstance(payload, dict) or not isinstance(payload.get("enabled"), bool):
+            raise HTTPException(status_code=422, detail='"enabled" must be a boolean')
+        desired = payload["enabled"]
     if _signal_manager:
-        _signal_manager.trading_enabled = not _signal_manager.trading_enabled
+        _signal_manager.trading_enabled = (not _signal_manager.trading_enabled) if desired is None else desired
         status = "ENABLED" if _signal_manager.trading_enabled else "DISABLED"
         logger.info(f"🔄 Trading {status} via API")
 
@@ -338,6 +377,10 @@ async def close_position(position_id: str):
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     """Real-time headline and trading data streaming to browser clients."""
+    if not _origin_allowed(ws.headers.get("origin", "")):
+        logger.warning(f"WebSocket refused: origin {ws.headers.get('origin')!r} is not allowlisted")
+        await ws.close(code=1008)
+        return
     await ws.accept()
     connected_clients.add(ws)
     logger.info(f"Client connected ({len(connected_clients)} total)")
