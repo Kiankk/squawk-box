@@ -1,0 +1,434 @@
+"""Signal cards: playbook rules path, LLM path, release path, conflicts, invalidation, service and API."""
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+import card_service
+import price_feed
+import server
+import signal_card as sc
+import surprise
+from database import TradingDatabase
+from ingestion import Headline
+from llm_engine import LLMEngine, LLMSignal
+from llm_providers import LLMProvider
+
+T0 = 1_800_000_000_000.0
+CFG = sc.CardConfig(enabled=True, min_confidence=0.6, invalidation_window_min=30, conflict_window_min=60)
+
+
+def hl(title, hid="h1", category="FED_SPEAK", reliability=0.9, confirmations=1, ms=T0, **kw):
+    base = dict(id=hid, timestamp="14:00:00", source="WEB/RSS", category=category, sentiment="NEUTRAL", title=title,
+                priority=3, source_id="src", source_label="Src", reliability=reliability, first_seen_ms=ms,
+                confirmations=confirmations)
+    base.update(kw)
+    return Headline(**base)
+
+
+def legs(card):
+    return {l["asset"]: l["direction"] for l in card.assets}
+
+
+# ─── playbook / assets ────────────────────────────────────────────────
+
+def test_playbook_loads_and_every_leg_and_sector_is_valid():
+    pb = sc.Playbook.load()
+    assert len(pb.themes) >= 8 and len(pb.triggers) >= 15
+    for theme in pb.themes.values():
+        assert theme.invalidation and theme.pos_why and theme.neg_why
+        for leg in theme.legs:
+            assert sc.canon_asset(leg["asset"]) == leg["asset"]
+    for s in pb.sectors:
+        assert price_feed.SECTOR_ETF[s.name] == s.etf
+
+
+def test_playbook_monetary_legs_match_the_surprise_engines_hawkish_map():
+    pb = sc.get_playbook()
+    mine = {(l["asset"], l["direction"]) for l in pb.legs_for("monetary_policy", "pos")}
+    ind = surprise.detect_indicator("US CPI y/y 3.4% vs 3.1% exp")
+    theirs = {(sc.canon_asset(i["instrument"]), i["direction"]) for i in surprise.impact_map(ind, "USD", True)}
+    assert mine == theirs
+
+
+def test_canon_asset_aliases_and_rejections():
+    assert sc.canon_asset("USD/DXY") == "DXY" and sc.canon_asset("US 10y yield") == "US10Y"
+    assert sc.canon_asset("EUR vs USD") == "EUR" and sc.canon_asset("EUR 2y yield") == "EUR2Y"
+    assert sc.canon_asset("ticker:aapl") == "TICKER:AAPL" and sc.canon_asset("sector:banks") == "SECTOR:BANKS"
+    for bad in (None, "", "DOGE", "TICKER:toolongsym", "TICKER:", 5):
+        assert sc.canon_asset(bad) is None
+
+
+def test_priced_flag_follows_the_free_feed_map():
+    assert sc.make_leg("US10Y", "UP")["priced"] is True
+    assert sc.make_leg("US2Y", "UP")["priced"] is False          # no free 2y feed: never guessed
+    assert sc.make_leg("EUR2Y", "UP")["priced"] is False
+    assert sc.make_leg("TICKER:AAPL", "UP")["priced"] is True
+    assert sc.make_leg("DXY", "SIDEWAYS") is None
+
+
+# ─── rules path ───────────────────────────────────────────────────────
+
+def test_hawkish_headline_gives_usd_up_yields_up_equities_gold_down():
+    card = sc.rules_card(hl("Fed's Waller signals further tightening, says more rate hikes possible"), CFG)
+    assert card.origin == "rules" and card.playbook["theme"] == "monetary_policy" and card.playbook["pole"] == "pos"
+    assert legs(card) == {"DXY": "UP", "US2Y": "UP", "US10Y": "UP", "ES": "DOWN", "NQ": "DOWN", "GOLD": "DOWN", "BTC": "DOWN"}
+    assert card.horizon == "immediate" and 0.3 <= card.confidence <= 0.8
+    assert card.thesis and "{window}" not in card.invalidation["text"] and "30 min" in card.invalidation["text"]
+    assert card.invalidation["expires_ms"] == T0 + 30 * 60_000
+    core = {l["asset"] for l in card.assets if l["conviction"] == "core"}
+    assert core == {"DXY", "US2Y", "US10Y"}
+
+
+def test_dovish_flips_every_leg_and_supply_shock_is_oil_up():
+    dove = sc.rules_card(hl("Fed's Waller says rate cuts could start soon"), CFG)
+    assert legs(dove)["DXY"] == "DOWN" and legs(dove)["GOLD"] == "UP" and legs(dove)["ES"] == "UP"
+    oil = sc.rules_card(hl("OPEC+ agrees to deeper output cuts", category="COMMODITIES"), CFG)
+    assert legs(oil) == {"OIL": "UP", "ES": "DOWN"}
+    glut = sc.rules_card(hl("OPEC+ agrees to raise output from August", category="COMMODITIES"), CFG)
+    assert legs(glut)["OIL"] == "DOWN"
+
+
+def test_negated_forms_are_claimed_before_the_plain_phrase():
+    card = sc.rules_card(hl("Fed's Powell rules out a rate cut this year"), CFG)
+    assert card.playbook["pole"] == "pos" and legs(card)["DXY"] == "UP"      # not read as dovish "rate cut"
+    card = sc.rules_card(hl("ECB's Lagarde rules out further rate hikes", category="CENTRAL_BANKS"), CFG)
+    assert card.playbook["pole"] == "neg"
+
+
+def test_rules_card_is_deterministic():
+    a = sc.rules_card(hl("Bank run at regional lender as FDIC seizes bank", category="BANKING_CRISIS"), CFG)
+    b = sc.rules_card(hl("Bank run at regional lender as FDIC seizes bank", category="BANKING_CRISIS"), CFG)
+    assert a.to_dict() == b.to_dict()
+    assert legs(a)["SECTOR:BANKS"] == "DOWN" and legs(a)["GOLD"] == "UP" and legs(a)["US10Y"] == "DOWN"
+
+
+def test_ambiguous_retraction_and_irrelevant_headlines_give_no_card():
+    assert sc.rules_card(hl("Trump denies plans for new tariffs on EU", category="TRUMP_POLICY"), CFG) is None
+    assert sc.rules_card(hl("Fed official gives a speech on community banking"), CFG) is None
+    both = hl("Fed hikes rates but signals rate cuts later this year")
+    assert sc.rules_card(both, CFG) is None                                  # both poles of one theme: no call
+
+
+def test_named_sector_and_ticker_get_tone_based_legs():
+    card = sc.rules_card(hl("New tariffs on chips hit Nvidia, semiconductors tumble; $NVDA plunges", category="TRUMP_POLICY"), CFG)
+    assert legs(card)["SECTOR:SEMIS"] == "DOWN" and legs(card)["TICKER:NVDA"] == "DOWN"
+    neutral = sc.entity_legs("Banks to report earnings on Friday", [], sc.get_playbook())
+    assert neutral and all(l["direction"] == "WATCH" for l in neutral)          # no tone, no direction
+
+
+def test_confidence_rises_with_confirmations_and_reliability_and_is_capped():
+    base = sc.rules_confidence_card(0.62, 1, 0.5)
+    assert sc.rules_confidence_card(0.62, 3, 0.5) > base
+    assert sc.rules_confidence_card(0.62, 1, 1.0) > base
+    assert sc.rules_confidence_card(0.9, 3, 1.0) == 0.8 and sc.rules_confidence_card(0.1, 1, 0.0) == 0.3
+
+
+# ─── LLM path ─────────────────────────────────────────────────────────
+
+class Sig:
+    def __init__(self, **kw):
+        self.direction, self.instrument, self.confidence = "SHORT", "ES", 0.82
+        self.urgency, self.signal_source = "IMMEDIATE", "llm"
+        self.reasoning = "r"
+        self.assets = [{"asset": "DXY", "direction": "UP"}, {"asset": "US10Y", "direction": "up"}]
+        self.thesis, self.horizon, self.invalidation = "Hot print lifts rate expectations.", "intraday", "A revision within 10 min."
+        self.__dict__.update(kw)
+
+
+def test_llm_card_uses_model_fields_and_validates_assets():
+    h = hl("Sources: Fed to signal faster tapering; $AAPL falls")
+    card = sc.llm_card(h, Sig(assets=[{"asset": "DXY", "direction": "UP"}, {"asset": "bogus", "direction": "UP"},
+                                       {"asset": "TICKER:AAPL", "direction": "DOWN"},
+                                       {"asset": "TICKER:TSLA", "direction": "DOWN"},          # not in the headline
+                                       {"asset": "DXY", "direction": "DOWN"}]), CFG)
+    assert legs(card) == {"DXY": "UP", "TICKER:AAPL": "DOWN"}
+    assert card.origin == "llm" and card.horizon == "intraday" and card.confidence == 0.82
+    assert card.thesis == "Hot print lifts rate expectations." and "revision" in card.invalidation["text"]
+
+
+def test_llm_card_defaults_and_refusals():
+    h = hl("Fed to signal faster tapering")
+    card = sc.llm_card(h, Sig(horizon="forever", invalidation="", thesis=""), CFG)
+    assert card.horizon == "intraday" and "30 min" in card.invalidation["text"] and card.thesis
+    assert sc.llm_card(h, Sig(confidence=0.4), CFG) is None
+    assert sc.llm_card(h, Sig(signal_source="rules_fallback"), CFG) is None
+    assert sc.llm_card(h, Sig(urgency="IGNORE"), CFG) is None
+    assert sc.llm_card(h, Sig(assets=[]), CFG) is None
+    assert sc.llm_card(h, Sig(assets=[{"asset": "ES", "direction": "WATCH"}]), CFG) is None   # nothing trackable
+
+
+class _P(LLMProvider):
+    name, model = "t", "t"
+
+
+def test_llm_prompt_asks_for_the_card_fields_and_parser_reads_them():
+    from llm_engine import SYSTEM_PROMPT
+    for field in ('"assets"', '"thesis"', '"horizon"', '"invalidation"'):
+        assert field in SYSTEM_PROMPT
+    eng = LLMEngine.__new__(LLMEngine)
+    raw = json.dumps({"direction": "SHORT", "instrument": "ES", "confidence": 0.8, "urgency": "IMMEDIATE",
+                      "magnitude": "LARGE", "reasoning": "r", "horizon": "Swing", "thesis": "because",
+                      "invalidation": "a denial", "assets": [{"asset": "DXY", "direction": "up"}, "junk", {"asset": 5}]})
+    sig = LLMEngine._parse_response(eng, raw, "h", "id", "src", "FED_SPEAK")
+    assert sig.assets == [{"asset": "DXY", "direction": "UP"}] and sig.horizon == "swing"
+    assert sig.thesis == "because" and sig.invalidation == "a denial"
+    old = LLMEngine._parse_response(eng, '{"direction":"LONG","instrument":"BTC","confidence":0.9}', "h", "id", "s", "C")
+    assert old.assets == [] and old.horizon == "" and isinstance(old, LLMSignal)
+
+
+# ─── release path ─────────────────────────────────────────────────────
+
+def release_dict(title="US CPI y/y 3.4% vs 3.1% exp (prev 3.2%)"):
+    return surprise.analyze(title)[0].to_dict()
+
+
+def test_release_card_legs_are_the_impact_map():
+    h = hl("US CPI y/y 3.4% vs 3.1% exp (prev 3.2%)", category="MACRO_DATA")
+    card = sc.release_card(release_dict(), h, CFG)
+    assert card.category == "DATA_RELEASE" and card.headline_category == "MACRO_DATA" and card.origin == "data_release"
+    assert legs(card)["DXY"] == "UP" and legs(card)["US2Y"] == "UP" and legs(card)["ES"] == "DOWN"
+    assert card.horizon == "immediate" and card.confidence == 0.82
+    assert card.extra["release"]["indicator"] and "HOT" in card.headline
+    oil = sc.release_card(release_dict("US CRUDE OIL INVENTORIES +4.2M VS +0.5M EXP"), None, CFG, created_ms=T0)
+    assert legs(oil) == {"OIL": "DOWN"}
+
+
+def test_release_card_refuses_in_line_prints():
+    rel = release_dict()
+    rel["actionable"] = False
+    assert sc.release_card(rel, None, CFG) is None
+
+
+# ─── engine: conflicts and invalidation ───────────────────────────────
+
+def make(title, hid, ms, direction_assets, reliability=0.9):
+    return sc.SignalCard(
+        id=f"c-{hid}", created_ms=ms, headline=title, category="FED_SPEAK", origin="rules",
+        assets=[sc.make_leg(a, d) for a, d in direction_assets], thesis="t", horizon="immediate", confidence=0.7,
+        invalidation={"text": "x", "window_min": 30, "expires_ms": ms + 30 * 60_000}, headline_id=hid,
+        source_reliability=reliability)
+
+
+def test_conflicts_are_recorded_on_both_cards_inside_the_window_only():
+    eng = sc.CardEngine(CFG)
+    a = make("Fed hikes", "a", T0, [("DXY", "UP"), ("GOLD", "DOWN")])
+    assert [t for t, _ in eng.add(a)] == ["card"]
+    b = make("Tariff relief", "b", T0 + 5 * 60_000, [("DXY", "DOWN"), ("ES", "UP")])
+    events = eng.add(b)
+    assert [(t, c.id) for t, c in events] == [("card", "c-b"), ("card_update", "c-a")]
+    assert b.conflicts[0]["card_id"] == "c-a" and b.conflicts[0]["asset"] == "DXY" and b.conflicts[0]["direction"] == "UP"
+    assert a.conflicts[0]["card_id"] == "c-b" and a.revision == 2
+    far = make("Later", "c", T0 + 3 * 3_600_000, [("DXY", "DOWN")])
+    eng.add(far)
+    assert far.conflicts == []                                                  # outside the 60 minute window
+    same = make("Same way", "d", T0 + 6 * 60_000, [("DXY", "DOWN")])
+    assert [t for t, _ in eng.add(same)].count("card_update") == 1             # only a conflicts with it (b agrees)
+    assert all(c["card_id"] != "c-b" for c in same.conflicts)
+
+
+def test_invalidated_cards_do_not_create_conflicts():
+    eng = sc.CardEngine(CFG)
+    a = make("Fed hikes", "a", T0, [("DXY", "UP")])
+    a.status = "invalidated"
+    eng.add(a)
+    b = make("Cut", "b", T0 + 1000, [("DXY", "DOWN")])
+    eng.add(b)
+    assert b.conflicts == []
+
+
+def test_denial_from_a_reliable_source_invalidates_the_card():
+    eng = sc.CardEngine(CFG)
+    a = make("Trump to impose 25% tariffs on EU imports from Monday", "a", T0, [("ES", "DOWN")], reliability=0.6)
+    eng.add(a)
+    ev = eng.process_headline("White House denies Trump to impose 25% tariffs on EU imports", "x", "White House", 0.95,
+                              now_ms=T0 + 4 * 60_000)
+    assert [(t, c.id) for t, c in ev] == [("card_update", "c-a")]
+    assert a.status == "invalidated" and a.invalidated_by["kind"] == "retraction"
+    assert a.invalidated_by["source"] == "White House" and a.invalidated_at == T0 + 4 * 60_000
+    assert eng.process_headline("White House denies Trump to impose 25% tariffs on EU imports", "x", "WH", 0.95) == []   # once
+
+
+def test_denial_after_the_window_or_about_another_story_changes_nothing():
+    eng = sc.CardEngine(CFG)
+    a = make("Trump to impose 25% tariffs on EU imports from Monday", "a", T0, [("ES", "DOWN")])
+    eng.add(a)
+    assert eng.process_headline("Trump denies plan to impose 25% tariffs on EU imports", "x", "S", 0.95,
+                                now_ms=T0 + 31 * 60_000) == []
+    assert eng.process_headline("Fed's Waller denies he said rates are too high", "y", "S", 0.95, now_ms=T0 + 60_000) == []
+    assert a.status == "active"
+
+
+def test_generic_words_alone_never_link_a_denial_to_a_card():
+    eng = sc.CardEngine(CFG)
+    a = make("Fed raises rates by 25bp", "a", T0, [("DXY", "UP")])
+    eng.add(a)
+    assert eng.process_headline("Fed denies rates data leak", "x", "S", 0.95, now_ms=T0 + 1000) == []
+
+
+def test_contradiction_needs_an_equally_reliable_source_else_it_is_only_a_challenge():
+    eng = sc.CardEngine(CFG)
+    a = make("Iran agrees to nuclear deal with US officials", "a", T0, [("GOLD", "DOWN")], reliability=0.9)
+    eng.add(a)
+    weak = eng.process_headline("Iran rejects nuclear deal with US officials", "w", "Blog", 0.4, now_ms=T0 + 1000)
+    assert [t for t, _ in weak] == ["card_update"] and a.status == "active" and a.challenges[0]["source"] == "Blog"
+    strong = eng.process_headline("Iran rejects nuclear deal with US officials", "s", "Reuters", 0.95, now_ms=T0 + 2000)
+    assert a.status == "invalidated" and a.invalidated_by["kind"] == "contradiction" and strong
+
+
+def test_a_headline_never_invalidates_its_own_card():
+    eng = sc.CardEngine(CFG)
+    a = make("White House denies tariffs on EU imports", "a", T0, [("ES", "UP")])
+    eng.add(a)
+    assert eng.process_headline(a.headline, "a", "S", 0.99, now_ms=T0 + 10) == []
+
+
+# ─── service with a real (temporary) database ─────────────────────────
+
+@pytest.fixture
+async def svc(tmp_path):
+    db = TradingDatabase(str(tmp_path / "cards.db"))
+    await db.connect()
+
+    async def getter():
+        return db
+
+    service = card_service.CardService(getter, CFG)
+    seen = []
+
+    async def listener(event):
+        seen.append(event)
+
+    service.add_listener(listener)
+    service.seen = seen
+    service.db = db
+    yield service
+    await db.close()
+
+
+async def test_fast_path_publishes_a_release_card_and_persists_the_event(svc):
+    h = hl("US CPI y/y 3.4% vs 3.1% exp (prev 3.2%)", category="MACRO_DATA")
+    h.releases.append({**release_dict(), "duplicate": False})
+    events = await svc.on_headline(h)
+    assert [e["type"] for e in events] == ["card"] and events[0]["seq"] >= 1
+    assert svc.seen[0]["card"]["category"] == "DATA_RELEASE"
+    stored = await svc.db.get_card(events[0]["card"]["id"])
+    assert stored["thesis"] and stored["assets"]
+    # a duplicate release (same figure from another source) makes no second card
+    h2 = hl("US CPI y/y 3.4% vs 3.1% exp (prev 3.2%)", hid="h2", category="MACRO_DATA")
+    h2.releases.append({**release_dict(), "duplicate": True})
+    assert await svc.on_headline(h2) == []
+    # the slow path does not add a second card for the same headline
+    assert await svc.on_signal(h, Sig()) == []
+
+
+async def test_slow_path_llm_then_rules_then_routine(svc):
+    h = hl("Fed's Powell: rates to stay higher for longer")
+    out = await svc.on_signal(h, Sig())
+    assert out[0]["card"]["origin"] == "llm"
+    # LLM down: the rules signal arrives, the playbook still produces the card
+    h2 = hl("OPEC+ agrees to deeper output cuts", hid="h2", category="COMMODITIES")
+    out = await svc.on_signal(h2, Sig(signal_source="rules_fallback", assets=[]))
+    assert out[0]["card"]["origin"] == "rules" and out[0]["card"]["playbook"]["theme"] == "supply_shock"
+    # the model judged it routine: no card, and no rules second-guessing
+    h3 = hl("Fed's Powell: rates to stay higher for longer", hid="h3")
+    assert await svc.on_signal(h3, Sig(direction="NO_TRADE", assets=[], confidence=0.3)) == []
+    # LLM unavailable and fallback disabled -> signal None -> playbook
+    h4 = hl("Ceasefire agreed after weeks of fighting", hid="h4", category="GEO_RISK")
+    assert (await svc.on_signal(h4, None))[0]["card"]["playbook"]["theme"] == "geopolitical"
+
+
+async def test_denial_marks_the_card_invalidated_and_never_becomes_a_card(svc):
+    h = hl("Trump to impose 25% tariffs on EU imports from Monday", category="TRUMP_POLICY")
+    await svc.on_signal(h, Sig(assets=[{"asset": "ES", "direction": "DOWN"}], direction="SHORT"))
+    denial = hl("White House denies Trump to impose 25% tariffs on EU imports", hid="h9", category="TRUMP_POLICY",
+                ms=T0 + 120_000, reliability=0.97)
+    events = await svc.on_headline(denial)
+    assert [e["type"] for e in events] == ["card_update"] and events[0]["card"]["status"] == "invalidated"
+    assert svc.engine.get(events[0]["card"]["id"]).invalidated_by["headline_id"] == "h9"
+    assert await svc.on_signal(denial, Sig(direction="LONG", assets=[{"asset": "ES", "direction": "UP"}])) == []
+    stored = await svc.db.get_card(events[0]["card"]["id"])
+    assert stored["status"] == "invalidated"
+    log = await svc.db.get_card_events(0)
+    assert [e["type"] for e in log] == ["card", "card_update"] and log[0]["card"]["status"] == "active"
+    assert [e["seq"] for e in log] == sorted(e["seq"] for e in log)
+    assert await svc.db.get_card_events(log[0]["seq"]) == [log[1]]               # cursor semantics
+
+
+async def test_restart_reloads_recent_cards_for_conflict_tracking(svc, monkeypatch):
+    h = hl("Fed's Powell: rates to stay higher for longer")
+    out = await svc.on_signal(h, Sig())
+    fresh = card_service.CardService(lambda: _const(svc.db), CFG, clock=lambda: (T0 + 60_000) / 1000.0)
+    assert await fresh.start() == 1 and fresh.engine.get(out[0]["card"]["id"]) is not None
+
+
+async def _const(x):
+    return x
+
+
+async def test_service_disabled_does_nothing(svc):
+    svc.cfg.enabled = False
+    assert await svc.on_headline(hl("x")) == [] and await svc.on_signal(hl("Fed hikes rates"), Sig()) == []
+    svc.cfg.enabled = True
+
+
+# ─── API and WebSocket ────────────────────────────────────────────────
+
+class CardsDB:
+    def __init__(self, rows):
+        self.rows = rows
+
+    async def get_cards(self, limit=100, since_ms=None, before_ms=None):
+        return [r for r in self.rows if since_ms is None or r["created_ms"] >= since_ms][:limit]
+
+
+def test_api_cards_filters(monkeypatch):
+    rows = [
+        make("Fed hikes", "a", T0 + 3, [("DXY", "UP")]).to_dict(),
+        {**make("Cut", "b", T0 + 2, [("GOLD", "UP")]).to_dict(), "status": "invalidated", "confidence": 0.5},
+        {**make("Data", "c", T0 + 1, [("OIL", "DOWN")]).to_dict(), "category": "DATA_RELEASE"},
+    ]
+
+    async def _db():
+        return CardsDB(rows)
+
+    monkeypatch.setattr(server, "get_db", _db)
+    client = TestClient(server.app, client=("203.0.113.9", 1))
+    assert [c["headline_id"] for c in client.get("/api/cards").json()] == ["a", "b", "c"]
+    assert [c["headline_id"] for c in client.get("/api/cards?status=invalidated").json()] == ["b"]
+    assert [c["headline_id"] for c in client.get("/api/cards?category=data_release").json()] == ["c"]
+    assert [c["headline_id"] for c in client.get("/api/cards?asset=gold").json()] == ["b"]
+    assert [c["headline_id"] for c in client.get("/api/cards?min_confidence=0.6").json()] == ["a", "c"]
+    assert [c["headline_id"] for c in client.get("/api/cards?limit=1").json()] == ["a"]
+    assert client.get("/api/cards?status=nope").status_code == 422
+    assert client.get("/api/cards?asset=zzz").status_code == 422
+
+
+class FakeWS:
+    def __init__(self):
+        self.messages = []
+
+    async def send_text(self, text):
+        self.messages.append(json.loads(text))
+
+
+async def test_card_events_are_pushed_over_the_websocket(monkeypatch):
+    ws = FakeWS()
+    server.connected_clients.add(ws)
+    try:
+        card = make("Fed hikes", "a", T0, [("DXY", "UP")]).to_dict()
+        await server._card_listener({"seq": 1, "type": "card", "ts_ms": T0, "card": card})
+        card["status"] = "invalidated"
+        await server._card_listener({"seq": 2, "type": "card_update", "ts_ms": T0, "card": card})
+    finally:
+        server.connected_clients.clear()
+    assert [m["type"] for m in ws.messages] == ["card", "card_update"]
+    assert ws.messages[1]["data"]["status"] == "invalidated"
+
+
+def test_dashboard_has_the_signals_view_and_never_uses_innerhtml_for_cards():
+    import pathlib
+    static = pathlib.Path(server.STATIC_DIR)
+    html = (static / "index.html").read_text(encoding="utf-8")
+    assert 'id="signals-view"' in html and "signals.js" in html
+    assert "innerHTML" not in (static / "signals.js").read_text(encoding="utf-8")

@@ -147,6 +147,30 @@ class TradingDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_releases_ts ON data_releases(timestamp);
 
+            CREATE TABLE IF NOT EXISTS cards (
+                id TEXT PRIMARY KEY,
+                created_ms REAL NOT NULL,
+                headline_id TEXT,
+                category TEXT,
+                origin TEXT,
+                source TEXT,
+                confidence REAL,
+                status TEXT DEFAULT 'active',
+                last_seq INTEGER,
+                payload TEXT NOT NULL         -- full JSON of the card (latest state)
+            );
+            CREATE INDEX IF NOT EXISTS idx_cards_created ON cards(created_ms);
+            CREATE INDEX IF NOT EXISTS idx_cards_headline ON cards(headline_id);
+
+            CREATE TABLE IF NOT EXISTS card_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,   -- the cursor for /api/v1/cards and SSE Last-Event-ID
+                card_id TEXT NOT NULL,
+                type TEXT NOT NULL,                      -- card | card_update
+                ts_ms REAL NOT NULL,
+                payload TEXT NOT NULL                    -- the card as it was when the event happened
+            );
+            CREATE INDEX IF NOT EXISTS idx_card_events_card ON card_events(card_id);
+
             CREATE TABLE IF NOT EXISTS kv_cache (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
@@ -169,6 +193,58 @@ class TradingDatabase:
         columns = {row[1] for row in await cursor.fetchall()}
         if "signal_source" not in columns:
             await self._db.execute("ALTER TABLE signals ADD COLUMN signal_source TEXT DEFAULT 'llm'")
+
+    # ─── Signal cards ─────────────────────────────────────────
+
+    async def save_card_event(self, card: dict, event_type: str, ts_ms: float) -> int:
+        """Upsert the card's latest state and append an event with a snapshot. Returns the event seq."""
+        payload = json.dumps(card, separators=(",", ":"))
+        cur = await self._db.execute(
+            "INSERT INTO card_events (card_id, type, ts_ms, payload) VALUES (?, ?, ?, ?)",
+            (card["id"], event_type, ts_ms, payload))
+        seq = cur.lastrowid
+        card["seq"] = seq
+        payload = json.dumps(card, separators=(",", ":"))
+        await self._db.execute("""
+            INSERT INTO cards (id, created_ms, headline_id, category, origin, source, confidence, status, last_seq, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET status=excluded.status, last_seq=excluded.last_seq,
+                confidence=excluded.confidence, payload=excluded.payload
+        """, (card["id"], card["created_ms"], card.get("headline_id"), card.get("category"), card.get("origin"),
+              card.get("source"), card.get("confidence"), card.get("status", "active"), seq, payload))
+        await self._db.commit()
+        return seq
+
+    async def get_card(self, card_id: str) -> Optional[dict]:
+        cur = await self._db.execute("SELECT payload FROM cards WHERE id = ?", (card_id,))
+        row = await cur.fetchone()
+        return json.loads(row[0]) if row else None
+
+    async def get_cards(self, limit: int = 100, since_ms: Optional[float] = None,
+                        before_ms: Optional[float] = None) -> List[dict]:
+        """Latest state of cards, newest first."""
+        sql, args = "SELECT payload FROM cards WHERE 1=1", []
+        if since_ms is not None:
+            sql += " AND created_ms >= ?"
+            args.append(since_ms)
+        if before_ms is not None:
+            sql += " AND created_ms < ?"
+            args.append(before_ms)
+        sql += " ORDER BY created_ms DESC LIMIT ?"
+        args.append(limit)
+        cur = await self._db.execute(sql, args)
+        return [json.loads(r[0]) for r in await cur.fetchall()]
+
+    async def get_card_events(self, since_seq: int = 0, limit: int = 200) -> List[dict]:
+        """Events with seq > since_seq, oldest first: {seq, type, ts_ms, card}."""
+        cur = await self._db.execute(
+            "SELECT seq, type, ts_ms, payload FROM card_events WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+            (since_seq, limit))
+        return [{"seq": r[0], "type": r[1], "ts_ms": r[2], "card": json.loads(r[3])} for r in await cur.fetchall()]
+
+    async def max_card_seq(self) -> int:
+        cur = await self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM card_events")
+        return int((await cur.fetchone())[0])
 
     # ─── Signals ──────────────────────────────────────────────
 

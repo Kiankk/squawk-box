@@ -27,7 +27,7 @@ const state = {
         'SEC_EDGAR': 0
     },
     // Trading state
-    currentView: 'news',
+    currentView: 'signals',
     tradingEnabled: false,
     signalCount: 0,
 };
@@ -60,6 +60,9 @@ const dom = {
     statTelegram:  document.getElementById('stat-telegram'),
     statSec:       document.getElementById('stat-sec'),
     // Views
+    signalsView:   document.getElementById('signals-view'),
+    viewSignalsBtn: document.getElementById('view-signals-btn'),
+    filterBar:     document.getElementById('filter-bar'),
     newsView:      document.getElementById('news-view'),
     tradingView:   document.getElementById('trading-view'),
     viewNewsBtn:   document.getElementById('view-news-btn'),
@@ -99,6 +102,7 @@ dom.gateBtn.addEventListener('click', () => {
         dom.gate.classList.add('hidden');
         dom.app.classList.remove('hidden');
         connectWebSocket();
+        SignalsView.init();
         startClock();
         fetchTradingStatus();
         fetchSourceHealth();
@@ -115,27 +119,36 @@ dom.gateBtn.addEventListener('click', () => {
 //  VIEW SWITCHING
 // ═══════════════════════════════════════════════════════════════
 
+dom.viewSignalsBtn.addEventListener('click', () => switchView('signals'));
 dom.viewNewsBtn.addEventListener('click', () => switchView('news'));
 dom.viewTradingBtn.addEventListener('click', () => switchView('trading'));
 
+// Every top-level view: its container and its button. Exactly one is visible.
+function viewTable() {
+    return {
+        signals: [dom.signalsView, dom.viewSignalsBtn],
+        news: [dom.newsView, dom.viewNewsBtn],
+        trading: [dom.tradingView, dom.viewTradingBtn],
+        ...(window.TrackView ? { track: [window.TrackView.container(), window.TrackView.button()] } : {}),
+    };
+}
+
 function switchView(view) {
     state.currentView = view;
-
-    if (view === 'news') {
-        dom.newsView.classList.remove('hidden');
-        dom.tradingView.classList.add('hidden');
-        dom.viewNewsBtn.classList.add('view-active');
-        dom.viewTradingBtn.classList.remove('view-active');
-    } else {
-        dom.newsView.classList.add('hidden');
-        dom.tradingView.classList.remove('hidden');
-        dom.viewNewsBtn.classList.remove('view-active');
-        dom.viewTradingBtn.classList.add('view-active');
+    const table = viewTable();
+    Object.entries(table).forEach(([name, [container, button]]) => {
+        if (!container || !button) return;
+        container.classList.toggle('hidden', name !== view);
+        button.classList.toggle('view-active', name === view);
+    });
+    if (dom.filterBar) dom.filterBar.classList.toggle('hidden', view !== 'news');
+    if (view === 'trading') {
         fetchTradingStatus();
         if (typeof fetchPerformanceData === "function") {
             fetchPerformanceData();
         }
     }
+    if (view === 'track' && window.TrackView) window.TrackView.refresh();
 }
 
 
@@ -252,6 +265,12 @@ function handleMessage(msg) {
 
         case 'data_release':
             handleDataRelease(msg.data);
+            break;
+
+        case 'cards_init':
+        case 'card':
+        case 'card_update':
+            SignalsView.handle(msg);
             break;
 
         case 'pong':

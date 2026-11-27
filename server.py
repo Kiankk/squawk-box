@@ -29,6 +29,7 @@ from ingestion import (
 )
 import econ_calendar
 import latency
+import signal_card
 import polling
 import surprise
 from filters import analyze_headline_ex
@@ -37,6 +38,7 @@ from llm_engine import get_llm_engine
 from signal_manager import get_signal_manager
 from executor import create_executor, execution_loop, price_monitor_loop
 from database import get_db
+from card_service import CardService
 import trading_config as cfg
 
 load_dotenv()
@@ -156,6 +158,9 @@ stats = {
     "boot_time": None
 }
 
+card_service = CardService(lambda: get_db())     # resolved at call time so tests can monkeypatch get_db
+_card_fast: dict = {}        # headline id -> fast-path card task (the slow path waits for it)
+
 # Trading engine globals (initialized at startup)
 _executor = None
 _signal_manager = None
@@ -226,6 +231,36 @@ async def get_releases(limit: int = 50):
     """Recent DATA_RELEASE signals (surprise engine), newest first."""
     db = await get_db()
     return JSONResponse(await db.get_recent_releases(max(1, min(500, limit))))
+
+
+@app.get("/api/cards")
+async def get_cards(limit: int = 100, status: Optional[str] = None, category: Optional[str] = None,
+                    asset: Optional[str] = None, min_confidence: float = 0.0, since_ms: Optional[float] = None):
+    """
+    Fundamental signal cards, newest first (latest state: conflicts and invalidations included). Filters:
+    `status` active|invalidated, `category` (a filter category or DATA_RELEASE), `asset` (e.g. DXY, TICKER:AAPL),
+    `min_confidence`, `since_ms` (epoch ms).
+    """
+    if status is not None and status not in ("active", "invalidated"):
+        raise HTTPException(status_code=422, detail="status must be active or invalidated")
+    limit = max(1, min(500, limit))
+    db = await get_db()
+    rows = await db.get_cards(limit=500 if (status or category or asset or min_confidence) else limit, since_ms=since_ms)
+    want_asset = signal_card.canon_asset(asset) if asset else None
+    if asset and want_asset is None:
+        raise HTTPException(status_code=422, detail="unknown asset")
+    out = []
+    for c in rows:
+        if status and c.get("status") != status:
+            continue
+        if category and c.get("category") != category.upper():
+            continue
+        if want_asset and not any(a["asset"] == want_asset for a in c.get("assets", [])):
+            continue
+        if c.get("confidence", 0) < min_confidence:
+            continue
+        out.append(c)
+    return JSONResponse(out[:limit])
 
 
 @app.get("/api/health")
@@ -426,6 +461,10 @@ async def websocket_endpoint(ws: WebSocket):
         if init_batch:
             await ws.send_json({"type": "init", "headlines": init_batch})
 
+        recent_cards = [c.to_dict() for c in reversed(card_service.engine.cards()[-100:])]
+        if recent_cards:
+            await ws.send_json({"type": "cards_init", "cards": recent_cards})
+
         # Send stats
         await ws.send_json({"type": "stats", "data": stats})
 
@@ -581,6 +620,7 @@ async def publish_headline(headline: Headline) -> dict:
     for d in new_releases:
         await publish_release(d, headline.id, headline.source_label or headline.source_id)
 
+    _card_fast[headline.id] = _fire_and_forget(card_service.on_headline(headline), f"cards:{headline.id}")
     _fire_and_forget(_generate_and_push_audio(h_dict), f"tts:{headline.id}")
     return h_dict
 
@@ -646,6 +686,30 @@ def _signal_payload(llm_signal) -> dict:
     }
 
 
+async def _await_card_fast_path(headline_id: str) -> None:
+    """The retraction check of the fast path must finish before the slow path may create a card for the same headline."""
+    task = _card_fast.pop(headline_id, None)
+    if task is not None:
+        try:
+            await asyncio.shield(task)
+        except Exception:
+            pass
+
+
+async def _card_listener(event: dict) -> None:
+    """Card events go to the dashboard and the alert channels."""
+    await broadcast_trading_event(event["type"], event["card"])
+    try:
+        from notifier import get_notifier
+        card = event["card"]
+        if event["type"] == "card":
+            get_notifier().notify_card(card)
+        elif card.get("status") == "invalidated":
+            get_notifier().notify_card(card, invalidated=True)
+    except Exception as e:
+        logger.debug(f"card alert failed: {e}")
+
+
 async def analyze_for_signal(hl: Headline, llm_engine, signal_mgr):
     """
     Slow path, run as a background task per headline. The headline is already on screen; the signal
@@ -665,7 +729,9 @@ async def analyze_for_signal(hl: Headline, llm_engine, signal_mgr):
             reliability=hl.combined_reliability,
             impact=hl.impact,
         )
+        await _await_card_fast_path(hl.id)
         if not llm_signal:
+            await card_service.on_signal(hl, None)
             return None
 
         hl.stamp("signalled")
@@ -685,6 +751,8 @@ async def analyze_for_signal(hl: Headline, llm_engine, signal_mgr):
             "headline": llm_signal.headline_text[:120],
         })
         await broadcast_trading_event("headline_update", {"id": hl.id, "signal": payload})
+
+        await card_service.on_signal(hl, llm_signal)
 
         # Route through the signal manager (risk checks); execution gates live there, including the kill switch
         if llm_signal.is_tradeable:
@@ -788,6 +856,9 @@ async def _startup():
         logger.info(f"✓ Economic calendar: {service.status.events} cached events")
     else:
         logger.info("Economic calendar: disabled (SQUAWK_CALENDAR=0)")
+    card_service.add_listener(_card_listener)
+    restored_cards = await card_service.start()
+    logger.info(f"✓ Signal cards: {restored_cards} restored" + ("" if card_service.cfg.enabled else " (disabled: SQUAWK_CARDS=0)"))
     _spawn(dispatcher(), 'dispatcher')                              # Headlines → UI
     _spawn(confirmation_dispatcher(), 'confirmation_dispatcher')                 # Cross-source confirmations → UI
     _spawn(rss_ingester(analyze_headline_ex), 'rss_ingester')            # All registry sources

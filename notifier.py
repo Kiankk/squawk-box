@@ -69,6 +69,7 @@ class NotifierConfig:
     notify_trades: bool = True
     notify_fast_headlines: bool = True
     notify_releases: bool = True
+    notify_cards: bool = True
     rate_per_min: int = 20
     max_retries: int = 3
     backoff_sec: float = 1.0
@@ -86,6 +87,7 @@ class NotifierConfig:
             notify_trades=_env_bool("NOTIFY_TRADES", True),
             notify_fast_headlines=_env_bool("NOTIFY_FAST_HEADLINES", True),
             notify_releases=_env_bool("NOTIFY_RELEASES", True),
+            notify_cards=_env_bool("NOTIFY_CARDS", True),
             rate_per_min=_env_num("NOTIFY_RATE_PER_MIN", 20, int),
             max_retries=_env_num("NOTIFY_MAX_RETRIES", 3, int),
             backoff_sec=_env_num("NOTIFY_BACKOFF_SEC", 1.0),
@@ -153,6 +155,17 @@ def format_message(event: dict, style: str) -> str:
         lines = [f"{b('DATA RELEASE')}  {event.get('magnitude', '?')}  (rules-based, no LLM)", _clean(event.get("line", ""), 300)]
         if event.get("impact"):
             lines.append("Impact: " + ", ".join(f"{i['instrument']} {i['direction']}" for i in event["impact"]))
+    elif kind == "card":
+        legs = ", ".join(f"{a['label']} {a['direction']}" for a in event.get("assets", [])[:6])
+        lines = [f"{b('CARD ' + str(event.get('category', '?')))}  conf {float(event.get('confidence', 0)):.0%} | "
+                 f"{event.get('horizon', '?')} | source reliability {float(event.get('source_reliability', 0)):.0%}",
+                 _clean(event.get("headline", "")), f"Assets: {legs}", "Why: " + _clean(event.get("thesis", ""), 240),
+                 "Wrong if: " + _clean(event.get("invalidation", ""), 200)]
+        if event.get("conflicts"):
+            lines.append("Conflicts: " + _clean(event["conflicts"], 200))
+    elif kind == "card_invalidated":
+        lines = [f"{b('CARD INVALIDATED')}  {event.get('reason', '')}", _clean(event.get("headline", "")),
+                 "By: " + _clean(event.get("by", ""), 240)]
     elif kind == "trade_open":
         mode = " (paper)" if event.get("paper") else ""
         lines = [
@@ -320,6 +333,28 @@ class Notifier:
                                  "impact": release.get("impact", []), "indicator": release["indicator"]})
         except Exception as e:
             logger.debug(f"notify_release failed: {e}")
+            return False
+
+    def notify_card(self, card: dict, invalidated: bool = False) -> bool:
+        """Queue an alert for a signal card (confidence and priority bars as for signals), or for its invalidation."""
+        try:
+            if not self.enabled:
+                return False
+            if invalidated:
+                by = card.get("invalidated_by") or {}
+                return self.enqueue({"kind": "card_invalidated", "headline": card.get("headline", ""),
+                                     "reason": by.get("kind", ""), "by": f"{by.get('headline', '')} ({by.get('source', '')})"})
+            if card.get("confidence", 0) < self.config.min_confidence or not self.config.notify_cards:
+                return False
+            return self.enqueue({
+                "kind": "card", "category": card.get("category"), "confidence": card.get("confidence", 0),
+                "horizon": card.get("horizon"), "source_reliability": card.get("source_reliability", 0),
+                "headline": card.get("headline", ""), "assets": card.get("assets", []), "thesis": card.get("thesis", ""),
+                "invalidation": (card.get("invalidation") or {}).get("text", ""),
+                "conflicts": "; ".join(f"{c['asset']} {c['direction']}" for c in card.get("conflicts", [])[:3]),
+            })
+        except Exception as e:
+            logger.debug(f"notify_card failed: {e}")
             return False
 
     def notify_trade(self, event_type: str, data: dict) -> bool:

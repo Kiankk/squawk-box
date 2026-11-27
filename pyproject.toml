@@ -34,10 +34,13 @@ squawkbox = "squawkbox.cli:main"
 # explicitly. Install with `pip install -e .` so server.py can find the static/ dashboard files.
 [tool.setuptools]
 py-modules = [
-    "database", "dedup", "econ_calendar", "executor", "filters", "ingestion", "latency", "llm_engine", "llm_providers", "notifier",
-    "polling", "price_feed", "rules_signal", "server", "signal_manager", "sources", "surprise", "trading_config", "tts_engine",
+    "card_service", "database", "dedup", "econ_calendar", "executor", "filters", "ingestion", "latency", "llm_engine", "llm_providers", "notifier",
+    "polling", "price_feed", "rules_signal", "server", "signal_card", "signal_manager", "sources", "surprise", "trading_config", "tts_engine",
 ]
 packages = ["squawkbox", "backtest"]
+
+[tool.setuptools.package-data]
+squawkbox = ["data/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

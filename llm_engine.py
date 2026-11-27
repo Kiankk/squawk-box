@@ -21,7 +21,7 @@ import time
 import hashlib
 import logging
 from typing import Optional, Dict
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 
 import trading_config as cfg
 from llm_providers import LLMProvider, ProviderError, create_provider
@@ -48,6 +48,11 @@ class LLMSignal:
     category: str           # Filter category
     timestamp: str          # When analyzed
     signal_source: str = "llm"  # "llm" | "rules_fallback" | "recorded" (where the signal itself came from)
+    # Fundamental card fields (signal_card.py). Empty when the model names no assets.
+    assets: list = field(default_factory=list)   # [{"asset": "DXY", "direction": "UP"}, ...]
+    thesis: str = ""                              # one line: why those assets move
+    horizon: str = ""                             # immediate | intraday | swing
+    invalidation: str = ""                        # what would make the call wrong
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -110,6 +115,21 @@ CONFIDENCE CALIBRATION (be strict):
 - 0.85-0.92: High conviction immediate impact → medium position
 - 0.93-1.00: Extreme (war, surprise rate cut, black swan) → full position
 
+FUNDAMENTAL CARD (a second, independent output for discretionary traders who do not trade technicals):
+- "assets": every asset the headline moves, with the direction of the PRICE (or YIELD for US2Y/US10Y).
+  Allowed asset ids: ES, NQ, SPY, US2Y, US10Y, DXY, GOLD, OIL, BTC, ETH, a currency code for that currency
+  against USD (EUR, GBP, JPY, CAD, AUD, NZD, CHF; UP = that currency stronger), SECTOR:<NAME> for a sector the
+  headline names (BANKS, ENERGY, AIRLINES, SEMIS, TECH, HEALTHCARE, DEFENSE, HOMEBUILDERS) and TICKER:<SYM> only for a
+  US ticker that appears in the headline. Direction is "UP" or "DOWN" (or "WATCH" if a company or sector is
+  affected but the direction is unknown). Use [] when the headline is routine, old or already priced in.
+- "thesis": one sentence on WHY (the mechanism: rates, supply, growth, risk appetite), not a restatement.
+- "horizon": "immediate" (minutes), "intraday" (hours) or "swing" (days).
+- "invalidation": one sentence on what would prove the call wrong (a denial or correction from an official
+  source, a contradicting headline, a revision) and how fast.
+Standard first-order reactions: hawkish central bank -> USD up, yields up, equities/gold/crypto down; hot
+inflation or strong jobs -> same rates channel; supply shock -> oil up; escalation -> gold up, equities down,
+10y yield down; tariffs -> equities down, USD up. These are rules of thumb: skip a leg when the regime makes it unclear.
+
 You MUST respond with ONLY a valid JSON object, no other text:
 {
     "direction": "LONG" | "SHORT" | "NO_TRADE",
@@ -117,7 +137,11 @@ You MUST respond with ONLY a valid JSON object, no other text:
     "confidence": 0.0 to 1.0,
     "urgency": "IMMEDIATE" | "WATCH" | "IGNORE",
     "magnitude": "SMALL" | "MEDIUM" | "LARGE",
-    "reasoning": "One sentence: what moves, how much, and why — in next 5-60 minutes"
+    "reasoning": "One sentence: what moves, how much, and why — in next 5-60 minutes",
+    "assets": [{"asset": "DXY", "direction": "UP"}, {"asset": "US10Y", "direction": "UP"}],
+    "thesis": "One sentence: why these assets move",
+    "horizon": "immediate" | "intraday" | "swing",
+    "invalidation": "One sentence: what would make this call wrong"
 }"""
 
 
@@ -429,6 +453,19 @@ class LLMEngine:
 
         reasoning = str(parsed.get('reasoning', 'No reasoning provided'))[:300]
 
+        assets = []
+        raw_assets = parsed.get('assets')
+        if isinstance(raw_assets, list):
+            for item in raw_assets[:8]:
+                if isinstance(item, dict) and isinstance(item.get('asset'), str):
+                    assets.append({'asset': item['asset'].strip()[:24],
+                                   'direction': str(item.get('direction', '')).strip().upper()[:5]})
+        horizon = str(parsed.get('horizon') or '').strip().lower()
+        if horizon not in ('immediate', 'intraday', 'swing'):
+            horizon = ''
+        thesis = str(parsed.get('thesis') or '')[:420]
+        invalidation = str(parsed.get('invalidation') or '')[:300]
+
         return LLMSignal(
             direction=direction,
             instrument=instrument,
@@ -440,7 +477,8 @@ class LLMEngine:
             headline_id=headline_id,
             source=source,
             category=category,
-            timestamp=__import__('datetime').datetime.now().isoformat()
+            timestamp=__import__('datetime').datetime.now().isoformat(),
+            assets=assets, thesis=thesis, horizon=horizon, invalidation=invalidation,
         )
 
 

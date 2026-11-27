@@ -56,6 +56,7 @@ read from the environment are edited in the file.
 | `NOTIFY_MIN_PRIORITY` | `2` | Minimum filter priority (0-3) for signal alerts. |
 | `NOTIFY_TRADES` | `1` | `0` disables trade open/close alerts. |
 | `NOTIFY_FAST_HEADLINES` | `1` | `0` disables the immediate alert for fast-lane headlines (sources at or above `SQUAWK_FAST_LANE_MIN_RELIABILITY` whose filter priority reaches `NOTIFY_MIN_PRIORITY`). It is sent before the LLM runs. |
+| `NOTIFY_CARDS` | `1` | `0` disables alerts for signal cards and card invalidations (cards still need confidence at or above `NOTIFY_MIN_CONFIDENCE`). |
 | `NOTIFY_RELEASES` | `1` | `0` disables alerts for actionable DATA_RELEASE signals (surprise outside the in-line band, known polarity). |
 | `NOTIFY_RATE_PER_MIN` | `20` | Per-channel token bucket; excess alerts are skipped and counted. |
 | `NOTIFY_MAX_RETRIES` | `3` | Retries after the first attempt (network errors, HTTP 5xx and 429). |
@@ -86,6 +87,17 @@ read from the environment are edited in the file.
 | `SQUAWK_FAST_MIN_INTERVAL_SEC` | `3` | Floor (seconds, minimum 1) for any fast-tier poller, whatever the registry says. |
 | `TG_API_ID`, `TG_API_HASH` | empty | Telegram user-session ingester (optional; needs both, from my.telegram.org). |
 | `TG_SESSION` | `terminal_session` | Telethon session file name. |
+
+### Signal cards
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SQUAWK_CARDS` | `1` | `0` switches signal cards off (no cards, no conflict or invalidation tracking). |
+| `SQUAWK_CARD_MIN_CONFIDENCE` | `0.60` | LLM cards below this confidence are dropped. Release and rules cards carry their own heuristic confidence. |
+| `SQUAWK_CARD_INVALIDATION_WINDOW_MIN` | `30` | A retraction, denial or contradicting headline inside this window after the card marks it `invalidated`. Later ones are ordinary news. |
+| `SQUAWK_CARD_CONFLICT_WINDOW_MIN` | `60` | Cards created within this many minutes of each other that take opposite directions on the same asset are listed in each other's `conflicts`. |
+
+The impact playbook that drives the rules path lives in `squawkbox/data/macro_playbook.toml` (see ARCHITECTURE.md).
 
 ## `trading_config.py` constants
 

@@ -81,12 +81,14 @@ flowchart LR
 | `filters.py` | Keyword/regex categories (Fed, macro, geo, crypto, ...), a noise gate for listicles and opinion, a negation-aware sentiment score and a 0-100 impact score. |
 | `llm_providers.py` | `OllamaProvider` and `OpenAICompatibleProvider`: health probe + "prompt in, text out". Selected by `LLM_PROVIDER`. |
 | `llm_engine.py` | Builds the prompt (headline, category, sentiment, confirmations, source reliability, priority), calls the provider under a concurrency semaphore, parses the JSON (tolerating `<think>` blocks), caches by headline, and falls back to rules when the provider is unreachable. |
+| `signal_card.py` | Fundamental signal cards: asset registry, macro playbook loader, `rules_card` / `llm_card` / `release_card` builders, `CardEngine` (conflicts, retraction and contradiction detection). |
+| `card_service.py` | Decides when cards are produced, persists `cards` / `card_events`, fans events out to the WebSocket, alerts and other listeners. |
 | `rules_signal.py` | Deterministic signal from the filter output. Pure function: same input, same output. Used as the live fallback and as the default backtest signal. |
 | `signal_manager.py` | The risk brain. Twelve sequential gates, position sizing by confidence tier, SL/TP derivation, daily counters persisted per UTC day. Accepts an injectable clock so the backtester runs the identical code on simulated time. |
 | `executor.py` | `PaperExecutor` (simulated) and `BinanceExecutor` (ccxt). Shared pure helpers `compute_sl_tp` and `ratchet_trailing_stop`. |
 | `notifier.py` | Fire-and-forget alerts: bounded queue, per-channel token bucket, retries with backoff. |
 | `latency.py` | Latency instrumentation: pipeline stamps, `detect_lag_ms`, per-source median/p90 and first-to-report rate, write-behind persistence. |
-| `database.py` | Async SQLite (WAL): `signals`, `trades`, `daily_stats`, `equity_snapshots`, `risk_state`, `headline_latency`, `story_reports`. |
+| `database.py` | Async SQLite (WAL): `signals`, `trades`, `daily_stats`, `equity_snapshots`, `risk_state`, `headline_latency`, `story_reports`, `data_releases`, `cards`, `card_events`. |
 | `server.py` | FastAPI app: dashboard, REST, WebSocket, lifespan startup/shutdown of every background task. |
 | `price_feed.py` | Live prices (Binance public API for crypto, Yahoo for the rest) for the paper executor. |
 | `backtest/` | Offline replay engine, metrics, report writers, exporter. See [BACKTESTING.md](BACKTESTING.md). |
@@ -152,6 +154,54 @@ different titles (GDP vs GDP price index, refinancing vs deposit rate) are treat
 metrics yields two releases. The same figure arriving from another source within 30 minutes is attached but flagged
 `duplicate` and neither re-alerted nor re-stored. Parsing handles the shapes used by squawk feeds and the BLS headlines;
 free-form prose is not parsed, and FinancialJuice's exact wording could not be sampled (the feed refused our request).
+
+## Signal cards
+
+The product surface for discretionary, fundamentals-driven traders. A card is produced for every actionable
+DATA_RELEASE and for every headline that reaches the signal stage and moves identifiable assets. It states the headline,
+category, **affected assets with a direction each** (equity indices ES/NQ/SPY, US 2y/10y yields, USD/DXY, gold, oil, BTC,
+ETH, currencies against USD, named sectors and tickers), a one-line **thesis**, a **time horizon** (`immediate`,
+`intraday`, `swing`), a **confidence**, the **source reliability and confirmation count**, an **invalidation** (what would
+prove it wrong and until when) and **conflicts** (recent opposing cards on the same asset).
+
+```
+DATA_RELEASE (surprise.py)  --> release_card   legs = the release's impact map            origin data_release
+headline + LLM answered     --> llm_card       assets / thesis / horizon / invalidation   origin llm
+LLM down, or no assets named--> rules_card     macro playbook (data file), templated      origin rules
+        |
+        v
+CardEngine.add: conflicts both ways  ->  card_service: SQLite (cards, card_events) -> WebSocket, alerts, track recorder
+CardEngine.process_headline (every published headline): retraction / contradiction -> card_update, status "invalidated"
+```
+
+**Playbook.** `squawkbox/data/macro_playbook.toml` holds themes (monetary policy, inflation, growth data, oil supply,
+geopolitics, trade policy, banking stress, crypto policy, chips), their legs for the positive pole (the negative pole flips
+every leg), regex triggers with an explicit pole, and sector names with their ETF proxy. It is a **maintainers' rule of
+thumb and regime dependent**; legs are marked `core` (the mechanism itself, e.g. hawkish -> USD and yields up) or
+`regime-dependent` (the usual but unreliable knock-on, e.g. equities and gold). The rules path never guesses: a headline
+that matches both poles of one theme, a retraction, or no trigger gets no card; a trigger whose text is already claimed by
+an earlier one is ignored, so "rules out a rate cut" is hawkish and not also dovish. A headline that names a sector or a
+`$TICKER` gets an extra leg whose direction follows the headline's own tone, or `WATCH` (shown, never tracked) when it has none.
+`rules_card` is a pure function: same headline, same card. Rules confidence is `base + 0.05 per extra confirmation (max 2) +
+0.10 x (reliability - 0.5)`, clamped to 0.30-0.80; release confidence is 0.55 / 0.70 / 0.82 for SMALL / MEDIUM / LARGE.
+All of these are heuristics; confidence is not a measured hit rate.
+
+**LLM path.** The system prompt asks for `assets` (ids from a fixed list; a ticker must appear in the headline), `thesis`,
+`horizon` and `invalidation` next to the existing scalp fields. The parser validates every asset, drops unknown ones and
+defaults the horizon. An LLM card needs `SQUAWK_CARD_MIN_CONFIDENCE`; a model that judged the headline routine
+(`NO_TRADE`, no assets) produces no card and the playbook does not second-guess it.
+
+**Conflicts.** When a card is added, every active card created within `SQUAWK_CARD_CONFLICT_WINDOW_MIN` with the opposite
+direction on one of the same assets is listed in `conflicts` on both cards (the older one receives a `card_update`).
+
+**Corrections and denials.** Every published headline is checked against active cards still inside their invalidation
+window (`SQUAWK_CARD_INVALIDATION_WINDOW_MIN`). Same story means at least 60% token containment of the smaller headline and
+at least two shared non-generic tokens (retraction words ignored; "Fed", "rates", "market" and similar never link two
+headlines alone). A retraction marker (denies, corrects, walks back, not true, ...) from a source with reliability >= 0.7 or at least the card's
+invalidates it; a headline with opposite polarity (the dedup negation / antonym guards) and no marker invalidates it only
+from a source at least as reliable as the card's. A weaker source is recorded under `challenges`. An invalidated card keeps
+its place with a red banner and an alert on the dashboard and the webhooks; a headline that invalidated a card never becomes a
+card itself. The matching is lexical: a paraphrased denial with no shared names will be missed.
 
 ## Fast path and slow path
 

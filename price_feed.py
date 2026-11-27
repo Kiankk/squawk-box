@@ -12,6 +12,7 @@ import asyncio
 import aiohttp
 import time
 import logging
+from dataclasses import dataclass
 from typing import Dict, Optional
 
 logger = logging.getLogger("squawkbox.prices")
@@ -39,6 +40,51 @@ YAHOO_SYMBOLS = {
 
 # All known symbols
 ALL_INSTRUMENTS = {**{k: "binance" for k in BINANCE_SYMBOLS}, **{k: "yahoo" for k in YAHOO_SYMBOLS}}
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Free 1-minute bar sources (track record and signal cards)
+# ═══════════════════════════════════════════════════════════════
+
+# Sector card legs are measured through a liquid ETF proxy. Playbook sector names must be keys here.
+SECTOR_ETF = {
+    "BANKS": "XLF", "ENERGY": "XLE", "AIRLINES": "JETS", "SEMIS": "SMH", "TECH": "XLK",
+    "HEALTHCARE": "XLV", "DEFENSE": "ITA", "HOMEBUILDERS": "XHB",
+}
+
+
+@dataclass(frozen=True)
+class BarsSource:
+    provider: str          # "yahoo" | "binance"
+    symbol: str
+    invert: bool = False   # price = 1 / quote (USDJPY -> JPY strength vs USD)
+
+
+# Assets with a free public intraday feed. Anything not listed here (US 2y yield, non-US yields, ...) has none and
+# is "unpriced": cards show it, the track record excludes it, nothing is guessed.
+_BARS = {
+    "ES": BarsSource("yahoo", "ES=F"), "NQ": BarsSource("yahoo", "NQ=F"), "SPY": BarsSource("yahoo", "SPY"),
+    "DXY": BarsSource("yahoo", "DX-Y.NYB"), "GOLD": BarsSource("yahoo", "GC=F"), "OIL": BarsSource("yahoo", "CL=F"),
+    "US10Y": BarsSource("yahoo", "^TNX"),
+    "BTC": BarsSource("binance", "BTCUSDT"), "ETH": BarsSource("binance", "ETHUSDT"),
+    "EUR": BarsSource("yahoo", "EURUSD=X"), "GBP": BarsSource("yahoo", "GBPUSD=X"),
+    "AUD": BarsSource("yahoo", "AUDUSD=X"), "NZD": BarsSource("yahoo", "NZDUSD=X"),
+    "JPY": BarsSource("yahoo", "USDJPY=X", invert=True), "CAD": BarsSource("yahoo", "USDCAD=X", invert=True),
+    "CHF": BarsSource("yahoo", "USDCHF=X", invert=True),
+}
+
+
+def bars_source(asset: str) -> Optional[BarsSource]:
+    """Free bar source for a card asset id, or None when the asset has no free feed."""
+    if asset in _BARS:
+        return _BARS[asset]
+    if asset.startswith("SECTOR:"):
+        etf = SECTOR_ETF.get(asset[7:])
+        return BarsSource("yahoo", etf) if etf else None
+    if asset.startswith("TICKER:"):
+        sym = asset[7:]
+        return BarsSource("yahoo", sym.replace(".", "-")) if sym else None   # US listings only (BRK.B -> BRK-B)
+    return None
 
 
 # ═══════════════════════════════════════════════════════════════

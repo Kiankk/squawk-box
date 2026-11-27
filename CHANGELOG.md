@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Fundamental signal cards.** `signal_card.py` turns every actionable DATA_RELEASE and every headline that reaches the
+  signal stage into a structured card: affected assets with a direction each (indices, 2y/10y yields, USD/DXY, gold, oil,
+  BTC/ETH, currencies, named sectors and tickers), thesis, horizon, confidence, source reliability and confirmations,
+  `invalidation` and `conflicts`. The LLM prompt now also returns `assets`, `thesis`, `horizon` and `invalidation`; the
+  deterministic path fills them from a documented, rule-of-thumb macro playbook in `squawkbox/data/macro_playbook.toml`.
+  Headlines that deny, correct or contradict an earlier card inside the invalidation window mark it `invalidated`
+  (dashboard banner, alert, webhook). Served at `GET /api/cards`, pushed over the WebSocket (`card`, `card_update`,
+  `cards_init`) and shown as the new default Signals view. Settings: `SQUAWK_CARDS`, `SQUAWK_CARD_MIN_CONFIDENCE`,
+  `SQUAWK_CARD_INVALIDATION_WINDOW_MIN`, `SQUAWK_CARD_CONFLICT_WINDOW_MIN`, `NOTIFY_CARDS`. The test suite now uses a
+  throwaway database instead of `trading.db`.
+
 - **Surprise engine (DATA_RELEASE).** `surprise.py` parses actual / forecast / previous from headlines (CPI, core CPI,
   PPI, PCE, NFP, unemployment, jobless claims, GDP, retail sales, ISM, EIA crude, rate decisions; `%`, `K`, `M`, `B`, `bp`,
   negatives, ranges, unicode minus, `(0.3%)`) and from BLS headline shapes (consensus from the calendar), computes the

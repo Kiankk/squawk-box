@@ -63,7 +63,10 @@
                 <span id="headline-count" class="stat-badge">0 headlines</span>
             </div>
             <div class="topbar-right">
-                <button id="view-news-btn" class="icon-btn view-active" title="News Feed">
+                <button id="view-signals-btn" class="icon-btn view-active" title="Fundamental signal cards">
+                    <span class="btn-label">🧭 SIGNALS</span>
+                </button>
+                <button id="view-news-btn" class="icon-btn" title="News Feed">
                     <span class="btn-label">📰 NEWS</span>
                 </button>
                 <button id="view-trading-btn" class="icon-btn" title="Trading Panel">
@@ -80,7 +83,7 @@
         </header>
 
         <!-- ─── Filter Bar ─── -->
-        <div class="filter-bar">
+        <div id="filter-bar" class="filter-bar hidden">
             <div class="filter-group">
                 <span class="filter-label">SOURCES</span>
                 <button class="filter-chip active" data-filter-type="source" data-value="FIN_JUICE">
@@ -145,7 +148,27 @@
         </div>
 
         <!-- ─── Main Feed (News View) ─── -->
-        <main id="news-view" class="feed-container">
+        <!-- ─── Signals View (fundamental cards) ─── -->
+        <main id="signals-view" class="feed-container">
+            <div class="sig-toolbar">
+                <label>MIN CONFIDENCE
+                    <select id="sig-conf">
+                        <option value="0">any</option>
+                        <option value="0.6">60%</option>
+                        <option value="0.7">70%</option>
+                        <option value="0.8">80%</option>
+                    </select>
+                </label>
+                <label>CATEGORY <select id="sig-category"><option value="">All categories</option></select></label>
+                <label>ASSET <input id="sig-asset" type="text" placeholder="DXY, GOLD, TICKER:AAPL" maxlength="24" autocomplete="off"></label>
+                <label class="sig-check"><input id="sig-invalidated" type="checkbox" checked> show invalidated</label>
+                <span class="sig-note">Cards are first-order, rule-of-thumb calls, not predictions. See the track record.</span>
+            </div>
+            <div id="signals-alerts" class="fc-alerts"></div>
+            <div id="signals-feed" class="fc-feed"></div>
+        </main>
+
+        <main id="news-view" class="feed-container hidden">
             <div id="feed" class="feed">
                 <!-- Headlines injected here by JS -->
                 <div id="empty-state" class="empty-state">
@@ -317,6 +340,7 @@
         </footer>
     </div>
 
+    <script src="/static/signals.js"></script>
     <script src="/static/app.js"></script>
 </body>
 </html>

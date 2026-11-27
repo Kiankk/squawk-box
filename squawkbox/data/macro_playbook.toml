@@ -1,0 +1,359 @@
+# Macro impact playbook used by signal_card.py (rules path) and as documentation of the first-order
+# reaction a card claims.
+#
+# READ THIS FIRST: every entry is a maintainers' RULE OF THUMB about the conventional first-order market
+# reaction. It is not estimated from data, it is regime dependent (e.g. "good news is bad news" flips with
+# the policy backdrop) and it is often wrong on the day. Legs marked `core` follow from the rate-expectations
+# or supply/demand mechanism itself; legs marked `regime-dependent` are the usual but unreliable knock-on.
+# The track record (track_record.py) measures how the cards actually did; trust that over this file.
+#
+# Format
+#   [themes.<name>]  a family of news with two poles. `legs` are the moves for the POSITIVE pole; the
+#                    NEGATIVE pole flips every leg (UP <-> DOWN).
+#   [[triggers]]     a case-insensitive regex that assigns a headline to a pole of a theme. Triggers are
+#                    evaluated in file order and a trigger that matches only text already claimed by an earlier
+#                    trigger is ignored, so put negated forms ("no rate cut") before plain ones ("rate cut").
+#                    If one theme gets both poles from independent text the headline is ambiguous: no card.
+#   [[sectors]]      sector names the headline can mention; the leg direction follows the headline's own tone.
+#
+# Asset ids: ES NQ SPY (equity index futures / ETF), US2Y US10Y (yields), DXY, GOLD, OIL, BTC, ETH,
+# FX legs as the currency code (EUR = EUR vs USD, up = EUR stronger), SECTOR:<NAME>, TICKER:<SYM>.
+
+version = 1
+default_window_min = 30
+
+[themes.monetary_policy]
+label = "Monetary policy"
+pos_name = "hawkish"
+neg_name = "dovish"
+horizon = "immediate"
+base_confidence = 0.62
+pos_why = "Hawkish central-bank news lifts expected policy rates: USD and yields up; equities, gold and crypto usually fall on higher discount rates."
+neg_why = "Dovish central-bank news lowers expected policy rates: USD and yields down; equities, gold and crypto usually rise on lower discount rates."
+invalidation = "A clarification or walk-back from the central bank, or a contradicting headline from an official source, within {window} min."
+legs = [
+  {asset = "DXY", direction = "UP", conviction = "core"},
+  {asset = "US2Y", direction = "UP", conviction = "core"},
+  {asset = "US10Y", direction = "UP", conviction = "core"},
+  {asset = "ES", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "NQ", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "GOLD", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "BTC", direction = "DOWN", conviction = "regime-dependent"},
+]
+
+[themes.inflation_data]
+label = "Inflation news"
+pos_name = "hot"
+neg_name = "cool"
+horizon = "immediate"
+base_confidence = 0.58
+pos_why = "Hotter-than-expected inflation raises expected policy rates: USD and yields up; equities, gold and crypto usually fall."
+neg_why = "Cooler-than-expected inflation lowers expected policy rates: USD and yields down; equities, gold and crypto usually rise."
+invalidation = "A revision of the figure, a correction from the statistics agency, or a contradicting official headline within {window} min."
+legs = [
+  {asset = "DXY", direction = "UP", conviction = "core"},
+  {asset = "US2Y", direction = "UP", conviction = "core"},
+  {asset = "US10Y", direction = "UP", conviction = "core"},
+  {asset = "ES", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "NQ", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "GOLD", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "BTC", direction = "DOWN", conviction = "regime-dependent"},
+]
+
+[themes.growth_data]
+label = "Growth and labour data"
+pos_name = "strong"
+neg_name = "weak"
+horizon = "immediate"
+base_confidence = 0.55
+pos_why = "Strong growth or jobs data lifts expected policy rates: USD and yields up, gold down. No equity or crypto call: strong data can lift or hurt them depending on the regime."
+neg_why = "Weak growth or jobs data lowers expected policy rates: USD and yields down, gold up. No equity or crypto call: weak data can hurt or help them depending on the regime."
+invalidation = "A revision of the figure, a correction from the statistics agency, or a contradicting official headline within {window} min."
+legs = [
+  {asset = "DXY", direction = "UP", conviction = "core"},
+  {asset = "US2Y", direction = "UP", conviction = "core"},
+  {asset = "US10Y", direction = "UP", conviction = "core"},
+  {asset = "GOLD", direction = "DOWN", conviction = "regime-dependent"},
+]
+
+[themes.supply_shock]
+label = "Oil supply and inventories"
+pos_name = "supply tightening"
+neg_name = "supply easing"
+horizon = "intraday"
+base_confidence = 0.62
+pos_why = "Less oil supply or a disruption lifts crude; higher energy costs are a mild headwind for equities."
+neg_why = "More oil supply or weaker demand lowers crude; lower energy costs are a mild tailwind for equities."
+invalidation = "A denial or correction from the producer, agency or government concerned, or contradicting inventory/supply data, within {window} min."
+legs = [
+  {asset = "OIL", direction = "UP", conviction = "core"},
+  {asset = "ES", direction = "DOWN", conviction = "regime-dependent"},
+]
+
+[themes.geopolitical]
+label = "Geopolitical risk"
+pos_name = "escalation"
+neg_name = "de-escalation"
+horizon = "immediate"
+base_confidence = 0.60
+pos_why = "Escalation drives a flight to safety: gold and the dollar up, Treasury yields down, equities down; oil often rises if energy supply is at risk."
+neg_why = "De-escalation unwinds the safety bid: gold and the dollar down, Treasury yields up, equities up; oil often eases."
+invalidation = "A denial from the government or military concerned, or a contradicting report from a higher-reliability source, within {window} min."
+legs = [
+  {asset = "GOLD", direction = "UP", conviction = "core"},
+  {asset = "ES", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "NQ", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "US10Y", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "DXY", direction = "UP", conviction = "regime-dependent"},
+  {asset = "OIL", direction = "UP", conviction = "regime-dependent"},
+]
+
+[themes.trade_policy]
+label = "Trade policy"
+pos_name = "tariff escalation"
+neg_name = "tariff relief"
+horizon = "immediate"
+base_confidence = 0.60
+pos_why = "New or higher tariffs weigh on growth and risk assets and tend to lift the dollar and gold."
+neg_why = "Tariff relief or a trade deal supports growth and risk assets and tends to ease the dollar and gold."
+invalidation = "A denial, delay or clarification from the White House or the trade office concerned within {window} min."
+legs = [
+  {asset = "ES", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "NQ", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "DXY", direction = "UP", conviction = "regime-dependent"},
+  {asset = "GOLD", direction = "UP", conviction = "regime-dependent"},
+]
+
+[themes.banking_stress]
+label = "Banking stress"
+pos_name = "stress"
+neg_name = "relief"
+horizon = "intraday"
+base_confidence = 0.62
+pos_why = "Banking stress hits bank equities first, then pulls Treasury yields down (rate-cut pricing, safety bid) and lifts gold."
+neg_why = "Relief from banking stress lifts bank equities and unwinds the safety bid in Treasuries and gold."
+invalidation = "A statement from the bank, regulator or deposit insurer disputing the report within {window} min."
+legs = [
+  {asset = "SECTOR:BANKS", direction = "DOWN", conviction = "core"},
+  {asset = "US2Y", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "US10Y", direction = "DOWN", conviction = "regime-dependent"},
+  {asset = "GOLD", direction = "UP", conviction = "regime-dependent"},
+  {asset = "ES", direction = "DOWN", conviction = "regime-dependent"},
+]
+
+[themes.crypto_policy]
+label = "Crypto policy and security"
+pos_name = "supportive"
+neg_name = "adverse"
+horizon = "intraday"
+base_confidence = 0.62
+pos_why = "Supportive regulation or institutional access lifts the large coins."
+neg_why = "Restrictive regulation, an enforcement action or an exchange hack weighs on the large coins."
+invalidation = "A denial from the regulator, exchange or company concerned within {window} min."
+legs = [
+  {asset = "BTC", direction = "UP", conviction = "core"},
+  {asset = "ETH", direction = "UP", conviction = "core"},
+]
+
+[themes.tech_chips]
+label = "Chips and AI policy"
+pos_name = "supportive"
+neg_name = "adverse"
+horizon = "intraday"
+base_confidence = 0.58
+pos_why = "Easing chip curbs or rising AI capex supports semiconductor and Nasdaq names."
+neg_why = "New chip export curbs weigh on semiconductor and Nasdaq names."
+invalidation = "A denial or clarification from the government or companies concerned within {window} min."
+legs = [
+  {asset = "SECTOR:SEMIS", direction = "UP", conviction = "core"},
+  {asset = "NQ", direction = "UP", conviction = "regime-dependent"},
+]
+
+# ---------------------------------------------------------------------------------------------
+# Triggers: negated forms first.
+# ---------------------------------------------------------------------------------------------
+
+[[triggers]]
+id = "mp-hawkish-negated"
+theme = "monetary_policy"
+pole = "pos"
+categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING", "TRUMP_POLICY"]
+pattern = '''\b(?:(?:rules?|ruled|ruling)\s+out\s+(?:a\s+|any\s+)?(?:near[-\s]term\s+)?(?:rate\s+)?cuts?|no\s+(?:imminent\s+|near[-\s]term\s+)?(?:rate\s+)?cuts?|not\s+(?:ready|in\s+a\s+hurry)\s+to\s+cut|(?:delays?|pushes?\s+back)\s+(?:rate\s+)?cuts?|(?:does\s+not|doesn't|won't|will\s+not)\s+(?:rule\s+out\s+)?(?:a\s+)?(?:rate\s+)?hikes?\s+off)\b'''
+
+[[triggers]]
+id = "mp-dovish-negated"
+theme = "monetary_policy"
+pole = "neg"
+categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING", "TRUMP_POLICY"]
+pattern = '''\b(?:(?:rules?|ruled|ruling)\s+out\s+(?:a\s+|any\s+|further\s+)?(?:rate\s+)?hikes?|no\s+(?:more\s+|further\s+)?(?:rate\s+)?hikes?|(?:ends?|halts?|stops?)\s+(?:its\s+)?(?:rate\s+)?hik(?:es|ing\s+cycle))\b'''
+
+[[triggers]]
+id = "mp-hawkish"
+theme = "monetary_policy"
+pole = "pos"
+categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING", "TRUMP_POLICY"]
+pattern = '''\b(?:rate\s+hikes?|hikes?\s+(?:interest\s+)?rates?|raises?\s+(?:interest\s+)?rates?|hawkish|higher\s+for\s+longer|(?:more|further)\s+(?:rate\s+)?(?:hikes?|tightening)|signals?\s+(?:further\s+)?tightening|inflation\s+(?:re-?accelerat\w+|is\s+sticky|remains\s+sticky|stickier|persistent))\b'''
+
+[[triggers]]
+id = "mp-dovish"
+theme = "monetary_policy"
+pole = "neg"
+categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING", "TRUMP_POLICY"]
+pattern = '''\b(?:rate\s+cuts?|cuts?\s+(?:interest\s+)?rates?|lowers?\s+(?:interest\s+)?rates?|dovish|(?:opens?|open)\s+the\s+door\s+to\s+(?:a\s+)?(?:rate\s+)?cuts?|signals?\s+(?:easing|cuts?)|quantitative\s+easing|(?:restarts?|resumes?)\s+(?:asset\s+purchases|bond\s+buying)|pauses?\s+(?:rate\s+)?hikes?)\b'''
+
+[[triggers]]
+id = "infl-hot"
+theme = "inflation_data"
+pole = "pos"
+categories = ["MACRO_DATA", "FED_SPEAK", "CENTRAL_BANKS", "BREAKING"]
+pattern = '''\b(?:(?:inflation|cpi|ppi|pce)\s+(?:\w+\s+){0,3}?(?:hotter|higher|stronger|accelerat\w+|beats?)\s+than\s+(?:expected|forecast|estimates?|consensus|anticipated)|(?:hotter|higher)[-\s]than[-\s]expected\s+(?:inflation|cpi|ppi|pce))\b'''
+
+[[triggers]]
+id = "infl-cool"
+theme = "inflation_data"
+pole = "neg"
+categories = ["MACRO_DATA", "FED_SPEAK", "CENTRAL_BANKS", "BREAKING"]
+pattern = '''\b(?:(?:inflation|cpi|ppi|pce)\s+(?:\w+\s+){0,3}?(?:cooler|softer|lower|slower|eases)\s+than\s+(?:expected|forecast|estimates?|consensus|anticipated)|(?:cooler|softer|lower)[-\s]than[-\s]expected\s+(?:inflation|cpi|ppi|pce))\b'''
+
+[[triggers]]
+id = "growth-strong"
+theme = "growth_data"
+pole = "pos"
+categories = ["MACRO_DATA", "BREAKING"]
+pattern = '''\b(?:(?:payrolls?|jobs|nfp|job\s+growth|hiring|retail\s+sales|gdp)\s+(?:\w+\s+){0,3}?(?:beats?|beat|surg\w+|jump\w*|stronger|strong|accelerat\w+|above\s+expectations)|(?:stronger|better|hotter)[-\s]than[-\s]expected\s+(?:jobs|payrolls?|nfp|retail\s+sales|gdp)|jobless\s+claims\s+(?:fall|fell|drop\w*|decline\w*))'''
+
+[[triggers]]
+id = "growth-weak"
+theme = "growth_data"
+pole = "neg"
+categories = ["MACRO_DATA", "BREAKING"]
+pattern = '''\b(?:(?:payrolls?|jobs|nfp|job\s+growth|hiring|retail\s+sales|gdp)\s+(?:\w+\s+){0,3}?(?:miss\w*|slump\w*|plunge\w*|weaker|weak|slow\w*|contract\w*|shrank|below\s+expectations)|(?:weaker|worse)[-\s]than[-\s]expected\s+(?:jobs|payrolls?|nfp|retail\s+sales|gdp)|(?:unemployment\s+rate|jobless\s+claims)\s+(?:rises?|rose|jumps?|jumped|climbs?|climbed|surges?|surged))'''
+
+[[triggers]]
+id = "oil-supply-tight"
+theme = "supply_shock"
+pole = "pos"
+categories = ["COMMODITIES", "GEO_RISK", "BREAKING"]
+pattern = '''\b(?:opec\+?\s+(?:agrees\s+to\s+)?(?:cuts?|reduces?|extends?\s+(?:output\s+)?cuts?)|(?:output|production)\s+cuts?|supply\s+(?:disruption|outage|shortage)|(?:pipeline|refinery|oil\s+field|oilfield|tanker|oil\s+facility)\s+(?:attack\w*|explosion|fire|outage|shut\w*|hit)|attacks?\s+(?:on\s+)?(?:an?\s+)?(?:oil|tanker|refinery|pipeline)\w*|strait\s+of\s+hormuz\s+(?:closed|closure|blockade|blocked)|(?:crude|oil|gasoline|distillate)\s+(?:inventories|stocks|stockpiles)\s+(?:draw\w*|fell|fall|drop\w*|decline\w*)|sanctions?\s+on\s+(?:russian|iranian|venezuelan)\s+(?:oil|crude))\b'''
+
+[[triggers]]
+id = "oil-supply-loose"
+theme = "supply_shock"
+pole = "neg"
+categories = ["COMMODITIES", "GEO_RISK", "BREAKING"]
+pattern = '''\b(?:opec\+?\s+(?:agrees\s+to\s+)?(?:raises?|boosts?|increases?|hikes?)\s+(?:output|production|quotas?)|(?:output|production)\s+(?:hike|increase|boost)|(?:crude|oil|gasoline|distillate)\s+(?:inventories|stocks|stockpiles)\s+(?:build\w*|rose|rise|jump\w*|surg\w*|climb\w*)|oil\s+demand\s+(?:weak\w*|slump\w*|destruction|forecast\s+cut)|sanctions?\s+(?:relief|eased|lifted)\s+(?:on\s+)?(?:russian|iranian|venezuelan)?)'''
+
+[[triggers]]
+id = "geo-deescalate"
+theme = "geopolitical"
+pole = "neg"
+categories = ["GEO_RISK", "TRUMP_POLICY", "BREAKING"]
+pattern = '''\b(?:cease[-\s]?fires?|truce|peace\s+(?:deal|agreement|accord)|de-?escalat\w+|(?:withdraws?|withdrawing|pulls?\s+back)\s+(?:troops|forces)|hostages?\s+(?:released|freed)|talks?\s+(?:resume|progress))\b'''
+
+[[triggers]]
+id = "geo-escalate"
+theme = "geopolitical"
+pole = "pos"
+categories = ["GEO_RISK", "BREAKING"]
+pattern = '''\b(?:missiles?|air\s?strikes?|strikes?\s+(?:on|against)|invad\w+|declares?\s+war|attacks?\s+(?:on|against)|troops?\s+(?:cross\w*|enter\w*|mass\w*)|nuclear\s+(?:test|threat|launch|weapons?)|blockade|escalat\w+|retaliat\w+|military\s+strikes?|drone\s+(?:attack|strike)s?|shelling)\b'''
+
+[[triggers]]
+id = "trade-relief"
+theme = "trade_policy"
+pole = "neg"
+categories = ["TRUMP_POLICY", "MACRO_DATA", "BREAKING"]
+pattern = '''\b(?:tariffs?\s+(?:cut|removed|lifted|paused|delayed|exemptions?|relief|rollback|truce)|(?:pauses?|delays?|suspends?|cancels?|scraps?|rolls?\s+back|lifts?|exempts?)\s+(?:\w+\s+){0,2}?tariffs?|trade\s+(?:deal|truce|agreement)\s+(?:reached|signed|struck|agreed))'''
+
+[[triggers]]
+id = "trade-escalate"
+theme = "trade_policy"
+pole = "pos"
+categories = ["TRUMP_POLICY", "MACRO_DATA", "BREAKING"]
+pattern = '''\b(?:new\s+tariffs?|tariffs?\s+(?:of\s+\d+|on|hikes?|increase\w*|imposed|take\s+effect|threat\w*)|(?:imposes?|raises?|hikes?|announces?|threatens?)\s+(?:\w+\s+){0,3}?tariffs?|trade\s+war|retaliatory\s+tariffs?)'''
+
+[[triggers]]
+id = "bank-stress"
+theme = "banking_stress"
+pole = "pos"
+categories = ["BANKING_CRISIS"]
+pattern = '''\b(?:bank\s+(?:run|failure|collapse)|banks?\s+(?:fail|fails|failed|collapses?|seized)|fdic\s+(?:takes|seizes|closes)|bailouts?|contagion|credit\s+crunch|liquidity\s+(?:crisis|crunch|squeeze)|deposit\s+(?:flight|outflows?|run)|emergency\s+(?:lending|funding|liquidity)|bank\s+stocks?\s+(?:plunge|tumble|crash|slump))\b'''
+
+[[triggers]]
+id = "bank-relief"
+theme = "banking_stress"
+pole = "neg"
+categories = ["BANKING_CRISIS"]
+pattern = '''\b(?:rescue\s+(?:deal|package)|(?:acquires?|buys|to\s+buy)\s+(?:failed\s+|troubled\s+)?bank|backstops?\s+(?:deposits?|banks?)|contagion\s+fears?\s+(?:ease|fade|subside))\b'''
+
+[[triggers]]
+id = "crypto-support"
+theme = "crypto_policy"
+pole = "pos"
+categories = ["CRYPTO", "TRUMP_POLICY", "BREAKING"]
+pattern = '''\b(?:(?:approves?|approved|approval\s+of|greenlights?)\s+(?:a\s+)?(?:spot\s+)?(?:bitcoin|ether|ethereum|eth|btc|crypto)\s*(?:etfs?)?|(?:bitcoin|ether|ethereum|crypto)\s+etfs?\s+approv\w+|strategic\s+bitcoin\s+reserve|crypto[-\s]friendly)\b'''
+
+[[triggers]]
+id = "crypto-adverse"
+theme = "crypto_policy"
+pole = "neg"
+categories = ["CRYPTO", "TRUMP_POLICY", "BREAKING"]
+pattern = '''\b(?:(?:rejects?|denies|delays?)\s+(?:a\s+)?(?:spot\s+)?(?:bitcoin|ether|ethereum|crypto)\s*etfs?|crypto\s+(?:ban|crackdown)|bans?\s+(?:crypto\w*|bitcoin|mining)|exchange\s+(?:hack\w*|exploit\w*|breach\w*)|(?:hack|exploit|breach)\s+(?:of|at|on)\s+(?:\w+\s+){0,2}?exchange|sues?\s+(?:binance|coinbase|kraken))\b'''
+
+[[triggers]]
+id = "chips-easing"
+theme = "tech_chips"
+pole = "pos"
+categories = ["TECH_AI", "TRUMP_POLICY", "BREAKING"]
+pattern = '''\b(?:(?:eases?|lifts?|relaxes?)\s+(?:\w+\s+){0,2}?(?:chip|semiconductor)\s+(?:export\s+)?(?:curbs?|controls?|restrictions?|ban)|raises?\s+(?:ai\s+)?capex|ai\s+(?:chip\s+)?(?:demand|spending)\s+(?:surges?|beats?))\b'''
+
+[[triggers]]
+id = "chips-curbs"
+theme = "tech_chips"
+pole = "neg"
+categories = ["TECH_AI", "TRUMP_POLICY", "BREAKING"]
+pattern = '''\b(?:(?:chip|semiconductor)\s+(?:export\s+)?(?:ban|curbs?|controls?|restrictions?)|export\s+(?:ban|restrictions?|controls?)\s+on\s+(?:\w+\s+){0,2}?(?:chips?|semiconductors?))\b'''
+
+# ---------------------------------------------------------------------------------------------
+# Sectors the headline can name. Direction follows the headline's own tone (never the theme).
+# `etf` is the free-data proxy used for the track record.
+# ---------------------------------------------------------------------------------------------
+
+[[sectors]]
+name = "BANKS"
+etf = "XLF"
+pattern = '''\b(?:banks?|banking|lenders?|jpmorgan|goldman\s+sachs|morgan\s+stanley|citigroup|wells\s+fargo|bank\s+of\s+america)\b'''
+
+[[sectors]]
+name = "ENERGY"
+etf = "XLE"
+pattern = '''\b(?:energy\s+(?:stocks?|sector|producers?|shares)|oil\s+(?:majors?|producers?|stocks?|companies)|exxon|chevron|shale)\b'''
+
+[[sectors]]
+name = "AIRLINES"
+etf = "JETS"
+pattern = '''\b(?:airlines?|air\s+carriers?|delta\s+air|united\s+airlines|american\s+airlines)\b'''
+
+[[sectors]]
+name = "SEMIS"
+etf = "SMH"
+pattern = '''\b(?:semiconductors?|chipmakers?|chip\s+(?:stocks?|makers?)|nvidia|tsmc|asml|amd|micron|intel|broadcom)\b'''
+
+[[sectors]]
+name = "TECH"
+etf = "XLK"
+pattern = '''\b(?:tech\s+(?:stocks?|sector|giants?|shares)|software\s+(?:stocks?|makers?)|big\s+tech|megacaps?)\b'''
+
+[[sectors]]
+name = "HEALTHCARE"
+etf = "XLV"
+pattern = '''\b(?:pharma\w*|drugmakers?|biotech|healthcare\s+(?:stocks?|sector)|health\s+insurers?|medicare)\b'''
+
+[[sectors]]
+name = "DEFENSE"
+etf = "ITA"
+pattern = '''\b(?:defen[cs]e\s+(?:stocks?|contractors?|spending|sector)|lockheed|raytheon|northrop|boeing\s+defen[cs]e)\b'''
+
+[[sectors]]
+name = "HOMEBUILDERS"
+etf = "XHB"
+pattern = '''\b(?:homebuilders?|housing\s+(?:stocks?|starts|market)|mortgage\s+rates?)\b'''
