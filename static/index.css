@@ -1257,3 +1257,19 @@ html, body {
 .fc-conflict .fc-text { color: #fcd34d; }
 .fc-foot { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; font-size: 10px; color: var(--text-dim); }
 .fc-rule { font-style: italic; }
+
+/* ═══════════════ Track record view ═══════════════ */
+.tr-body { padding: 12px 16px 40px; overflow-y: auto; }
+.tr-cov { font-size: 12px; color: var(--text-secondary); margin: 0 0 6px; }
+.tr-section { margin-top: 18px; }
+.tr-section h3 { font-size: 11px; letter-spacing: .12em; color: var(--text-muted); margin: 0 0 6px; }
+.tr-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tr-table th, .tr-table td { border-bottom: 1px solid var(--border-subtle); padding: 6px 8px; text-align: left; vertical-align: top; }
+.tr-table th { color: var(--text-muted); font-weight: 600; font-size: 10px; letter-spacing: .08em; }
+.tr-key { color: var(--text-primary) !important; font-size: 12px !important; letter-spacing: 0 !important; }
+.tr-hit { font-size: 16px; font-weight: 700; color: var(--text-primary); }
+.tr-sub { font-size: 10px; color: var(--text-muted); font-family: 'JetBrains Mono', monospace; }
+.tr-insufficient .tr-hit { color: var(--text-dim); }
+.tr-flag { font-size: 9px; color: var(--accent-amber); margin-top: 2px; }
+.tr-empty, .tr-none { color: var(--text-dim); font-size: 11px; }
+.tr-notes { margin-top: 22px; color: var(--text-muted); font-size: 11px; line-height: 1.5; }

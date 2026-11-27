@@ -30,6 +30,7 @@ from ingestion import (
 import econ_calendar
 import latency
 import signal_card
+import track_record
 import polling
 import surprise
 from filters import analyze_headline_ex
@@ -159,6 +160,7 @@ stats = {
 }
 
 card_service = CardService(lambda: get_db())     # resolved at call time so tests can monkeypatch get_db
+track_recorder = track_record.TrackRecorder(lambda: get_db(), track_record.HttpBarProvider())
 _card_fast: dict = {}        # headline id -> fast-path card task (the slow path waits for it)
 
 # Trading engine globals (initialized at startup)
@@ -261,6 +263,16 @@ async def get_cards(limit: int = 100, status: Optional[str] = None, category: Op
             continue
         out.append(c)
     return JSONResponse(out[:limit])
+
+
+@app.get("/api/track-record")
+async def get_track_record(include_invalidated: bool = True, since_ms: Optional[float] = None):
+    """
+    How the cards did: hit rate, mean and median directional return at +1/+5/+15/+60 min, overall and by category, source,
+    confidence bucket, asset and origin, every figure with its sample size and an "insufficient data (<30)" flag. Unpriced
+    assets are excluded and counted under `coverage`. See track_record.py for the method.
+    """
+    return JSONResponse(await track_recorder.report(include_invalidated=include_invalidated, since_ms=since_ms))
 
 
 @app.get("/api/health")
@@ -857,6 +869,11 @@ async def _startup():
     else:
         logger.info("Economic calendar: disabled (SQUAWK_CALENDAR=0)")
     card_service.add_listener(_card_listener)
+    if track_record.tracking_enabled():
+        card_service.add_listener(track_recorder.on_card_event)
+        _spawn(track_recorder.run(), 'track_recorder')                   # prices each card leg at +1/+5/+15/+60 min
+    else:
+        logger.info("Track record: disabled (SQUAWK_TRACK_RECORD=0)")
     restored_cards = await card_service.start()
     logger.info(f"✓ Signal cards: {restored_cards} restored" + ("" if card_service.cfg.enabled else " (disabled: SQUAWK_CARDS=0)"))
     _spawn(dispatcher(), 'dispatcher')                              # Headlines → UI
@@ -942,6 +959,7 @@ async def _shutdown():
         await _safe("llm", llm_engine._engine_instance.stop())
     if price_feed._feed_instance:
         await _safe("price_feed", price_feed._feed_instance.stop())
+    await _safe("track_recorder", track_recorder.provider.close())
     if _executor is not None and hasattr(_executor, "cleanup"):
         await _safe("executor", _executor.cleanup())
     if database._db_instance:

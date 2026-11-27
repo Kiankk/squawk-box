@@ -83,12 +83,13 @@ flowchart LR
 | `llm_engine.py` | Builds the prompt (headline, category, sentiment, confirmations, source reliability, priority), calls the provider under a concurrency semaphore, parses the JSON (tolerating `<think>` blocks), caches by headline, and falls back to rules when the provider is unreachable. |
 | `signal_card.py` | Fundamental signal cards: asset registry, macro playbook loader, `rules_card` / `llm_card` / `release_card` builders, `CardEngine` (conflicts, retraction and contradiction detection). |
 | `card_service.py` | Decides when cards are produced, persists `cards` / `card_events`, fans events out to the WebSocket, alerts and other listeners. |
+| `track_record.py` | Prices every card leg at +1/+5/+15/+60 min from free 1-minute bars (no lookahead, unpriced assets excluded) and aggregates hit rate, mean and median return with sample sizes. |
 | `rules_signal.py` | Deterministic signal from the filter output. Pure function: same input, same output. Used as the live fallback and as the default backtest signal. |
 | `signal_manager.py` | The risk brain. Twelve sequential gates, position sizing by confidence tier, SL/TP derivation, daily counters persisted per UTC day. Accepts an injectable clock so the backtester runs the identical code on simulated time. |
 | `executor.py` | `PaperExecutor` (simulated) and `BinanceExecutor` (ccxt). Shared pure helpers `compute_sl_tp` and `ratchet_trailing_stop`. |
 | `notifier.py` | Fire-and-forget alerts: bounded queue, per-channel token bucket, retries with backoff. |
 | `latency.py` | Latency instrumentation: pipeline stamps, `detect_lag_ms`, per-source median/p90 and first-to-report rate, write-behind persistence. |
-| `database.py` | Async SQLite (WAL): `signals`, `trades`, `daily_stats`, `equity_snapshots`, `risk_state`, `headline_latency`, `story_reports`, `data_releases`, `cards`, `card_events`. |
+| `database.py` | Async SQLite (WAL): `signals`, `trades`, `daily_stats`, `equity_snapshots`, `risk_state`, `headline_latency`, `story_reports`, `data_releases`, `cards`, `card_events`, `track_legs`, `track_returns`. |
 | `server.py` | FastAPI app: dashboard, REST, WebSocket, lifespan startup/shutdown of every background task. |
 | `price_feed.py` | Live prices (Binance public API for crypto, Yahoo for the rest) for the paper executor. |
 | `backtest/` | Offline replay engine, metrics, report writers, exporter. See [BACKTESTING.md](BACKTESTING.md). |
@@ -202,6 +203,35 @@ invalidates it; a headline with opposite polarity (the dedup negation / antonym 
 from a source at least as reliable as the card's. A weaker source is recorded under `challenges`. An invalidated card keeps
 its place with a red banner and an alert on the dashboard and the webhooks; a headline that invalidated a card never becomes a
 card itself. The matching is lexical: a paraphrased denial with no shared names will be missed.
+
+## Track record
+
+`track_record.py` answers "how did the cards actually do?" with free public data and without flattering the result.
+
+```
+card created at T (created_ms = when we first saw the story)
+  reference price = close of the last 1-minute bar COMPLETED at T          (bar ends <= T, nothing later is read)
+  forward price   = same rule at T+1m, T+5m, T+15m, T+60m                   (resolved after the target + 20 s)
+  return          = move in the signalled direction, in percent            (hit = return > 0)
+```
+
+* **Sources.** Binance public klines for BTC and ETH; Yahoo 1-minute chart bars for ES, NQ, SPY, DXY, gold, WTI, the US 10y
+  yield (`^TNX`, relative change of the yield level), currencies against USD, sector ETF proxies and US tickers. The US 2y yield
+  and all non-US yields have no free feed: they are `unpriced`, shown on the card and excluded from every statistic. `WATCH` legs
+  have no direction and are excluded too. Nothing is estimated.
+* **No lookahead.** `price_at(bars, t)` only considers bars that had ended by `t`, so a bar still forming at the signal time never
+  leaks in; the tests change every later bar and show the reference does not move. Resolution works from timestamps, so a restart
+  or an outage only delays it (rows are persisted in `track_legs` / `track_returns`; a fetch that keeps failing for 2 hours past the
+  last horizon is given up).
+* **Staleness.** If the last completed bar is older than `SQUAWK_TRACK_STALE_SEC` at the reference or at a horizon (market closed, gap)
+  the sample is dropped as `stale` / `no reference price`, not carried forward.
+* **Aggregation.** `GET /api/track-record` always returns all four horizons for the overall figure and for each category, source,
+  confidence bucket, asset and origin, each with `n`, `n_cards`, hits / misses / flat, hit rate with a Wilson 95% interval, mean and median
+  return, and `flag: "insufficient data (<30)"` below 30 samples. No horizon or group is selected by outcome. The legs of one card
+  share one cause, so read `n_cards`. `include_invalidated=false` removes cards later invalidated; by default they stay in.
+* **Limits.** 1-minute bars make the +1m horizon coarse (the reference can be up to a minute older than the story); a bar close is not
+  an executable price; yields use a relative change, so means are not comparable across kinds of asset; the first live samples take
+  weeks to reach n = 30 in any group.
 
 ## Fast path and slow path
 

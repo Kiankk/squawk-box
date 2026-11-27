@@ -97,6 +97,9 @@ read from the environment are edited in the file.
 | `SQUAWK_CARD_INVALIDATION_WINDOW_MIN` | `30` | A retraction, denial or contradicting headline inside this window after the card marks it `invalidated`. Later ones are ordinary news. |
 | `SQUAWK_CARD_CONFLICT_WINDOW_MIN` | `60` | Cards created within this many minutes of each other that take opposite directions on the same asset are listed in each other's `conflicts`. |
 
+| `SQUAWK_TRACK_RECORD` | `1` | `0` switches the track record off (no price recording; `/api/track-record` stays empty). |
+| `SQUAWK_TRACK_STALE_SEC` | `180` | A reference or horizon price is accepted only if the last completed 1-minute bar ended within this many seconds of the target (floor 60). Otherwise the sample is dropped (market closed, feed gap), never filled. |
+
 The impact playbook that drives the rules path lives in `squawkbox/data/macro_playbook.toml` (see ARCHITECTURE.md).
 
 ## `trading_config.py` constants

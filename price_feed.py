@@ -305,3 +305,73 @@ async def get_price_feed() -> LivePriceFeed:
         _feed_instance = LivePriceFeed(refresh_interval=5.0)
         await _feed_instance.start()
     return _feed_instance
+
+
+# ═══════════════════════════════════════════════════════════════
+#  Historical 1-minute bars (public endpoints, no key)
+# ═══════════════════════════════════════════════════════════════
+
+@dataclass(frozen=True)
+class Bar:
+    open_ms: int           # start of the minute (epoch ms)
+    close: float           # last price of the minute; only known once the minute has ended
+
+    @property
+    def end_ms(self) -> int:
+        return self.open_ms + 60_000
+
+
+def parse_yahoo_bars(payload: dict, invert: bool = False) -> list:
+    """1-minute bars from a Yahoo v8 chart response. Bars without a close (halts, gaps) are skipped."""
+    result = ((payload or {}).get("chart") or {}).get("result") or []
+    if not result:
+        return []
+    stamps = result[0].get("timestamp") or []
+    quote = ((result[0].get("indicators") or {}).get("quote") or [{}])[0]
+    closes = quote.get("close") or []
+    bars = []
+    for ts, close in zip(stamps, closes):
+        if close is None or not isinstance(close, (int, float)) or close <= 0:
+            continue
+        bars.append(Bar(int(ts) // 60 * 60_000, 1.0 / float(close) if invert else float(close)))
+    return bars
+
+
+def parse_binance_klines(payload) -> list:
+    bars = []
+    for row in payload if isinstance(payload, list) else []:
+        try:
+            close = float(row[4])
+            if close > 0:
+                bars.append(Bar(int(row[0]), close))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return bars
+
+
+async def fetch_bars(session, source: BarsSource, start_ms: int, end_ms: int, timeout: float = 8.0):
+    """
+    1-minute bars covering [start_ms, end_ms] from the free public endpoint, oldest first. Returns None when the
+    request failed (the caller retries); an empty list means the market had no bars in the window (closed).
+    """
+    try:
+        if source.provider == "binance":
+            url = (f"https://api.binance.com/api/v3/klines?symbol={source.symbol}&interval=1m"
+                   f"&startTime={int(start_ms)}&endTime={int(end_ms)}&limit=1000")
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+                if resp.status != 200:
+                    return None
+                return parse_binance_klines(await resp.json())
+        if source.provider == "yahoo":
+            from urllib.parse import quote
+            url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(source.symbol)}?interval=1m"
+                   f"&period1={int(start_ms // 1000)}&period2={int(end_ms // 1000) + 60}&includePrePost=true")
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+                if resp.status == 404:
+                    return []                      # unknown symbol: nothing to price
+                if resp.status != 200:
+                    return None
+                return parse_yahoo_bars(await resp.json(content_type=None), source.invert)
+    except Exception as e:
+        logger.debug(f"bar fetch failed for {source.symbol}: {e}")
+    return None

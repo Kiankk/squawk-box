@@ -35,7 +35,7 @@ squawkbox = "squawkbox.cli:main"
 [tool.setuptools]
 py-modules = [
     "card_service", "database", "dedup", "econ_calendar", "executor", "filters", "ingestion", "latency", "llm_engine", "llm_providers", "notifier",
-    "polling", "price_feed", "rules_signal", "server", "signal_card", "signal_manager", "sources", "surprise", "trading_config", "tts_engine",
+    "polling", "price_feed", "rules_signal", "server", "signal_card", "signal_manager", "sources", "surprise", "track_record", "trading_config", "tts_engine",
 ]
 packages = ["squawkbox", "backtest"]
 

@@ -66,6 +66,9 @@
                 <button id="view-signals-btn" class="icon-btn view-active" title="Fundamental signal cards">
                     <span class="btn-label">🧭 SIGNALS</span>
                 </button>
+                <button id="view-track-btn" class="icon-btn" title="How the signal cards actually performed">
+                    <span class="btn-label">📈 TRACK RECORD</span>
+                </button>
                 <button id="view-news-btn" class="icon-btn" title="News Feed">
                     <span class="btn-label">📰 NEWS</span>
                 </button>
@@ -166,6 +169,15 @@
             </div>
             <div id="signals-alerts" class="fc-alerts"></div>
             <div id="signals-feed" class="fc-feed"></div>
+        </main>
+
+        <!-- ─── Track record ─── -->
+        <main id="track-view" class="feed-container hidden">
+            <div class="sig-toolbar">
+                <label class="sig-check"><input id="track-invalidated" type="checkbox" checked> include cards later invalidated</label>
+                <span class="sig-note">Hit rate = share of priced legs that moved in the signalled direction. Read n before the percentage.</span>
+            </div>
+            <div id="track-body" class="tr-body"></div>
         </main>
 
         <main id="news-view" class="feed-container hidden">
@@ -341,6 +353,7 @@
     </div>
 
     <script src="/static/signals.js"></script>
+    <script src="/static/track.js"></script>
     <script src="/static/app.js"></script>
 </body>
 </html>

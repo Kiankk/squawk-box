@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Track record.** `track_record.py` records, for every card leg, the reference price (close of the last 1-minute bar
+  completed at the card's timestamp) and the forward return in the signalled direction at +1, +5, +15 and +60 minutes, from
+  Binance public klines and Yahoo 1-minute bars. Assets with no free feed (US 2y yield, non-US yields) are marked `unpriced`
+  and excluded, stale or missing prices drop the sample, and nothing is guessed. `GET /api/track-record` aggregates hit rate (with
+  Wilson interval), mean and median return overall and by category, source, confidence bucket, asset and origin, every figure
+  with its sample size and an "insufficient data (<30)" flag; all horizons are always shown. A Track record tab sits next to
+  Signals. Persisted in `track_legs` / `track_returns`. Settings: `SQUAWK_TRACK_RECORD`, `SQUAWK_TRACK_STALE_SEC`.
+
 - **Fundamental signal cards.** `signal_card.py` turns every actionable DATA_RELEASE and every headline that reaches the
   signal stage into a structured card: affected assets with a direction each (indices, 2y/10y yields, USD/DXY, gold, oil,
   BTC/ETH, currencies, named sectors and tickers), thesis, horizon, confidence, source reliability and confirmations,

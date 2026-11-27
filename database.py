@@ -171,6 +171,31 @@ class TradingDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_card_events_card ON card_events(card_id);
 
+            CREATE TABLE IF NOT EXISTS track_legs (
+                card_id TEXT NOT NULL,
+                asset TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                signal_ms REAL NOT NULL,          -- the instant the reference price is taken at (card created_ms)
+                category TEXT, source TEXT, origin TEXT, confidence REAL, conviction TEXT,
+                status TEXT NOT NULL,             -- pending | done | failed | unpriced | untracked
+                reason TEXT,
+                ref_price REAL, ref_bar_end_ms REAL,
+                PRIMARY KEY (card_id, asset)
+            );
+            CREATE INDEX IF NOT EXISTS idx_track_legs_status ON track_legs(status);
+            CREATE INDEX IF NOT EXISTS idx_track_legs_signal ON track_legs(signal_ms);
+
+            CREATE TABLE IF NOT EXISTS track_returns (
+                card_id TEXT NOT NULL,
+                asset TEXT NOT NULL,
+                horizon_min INTEGER NOT NULL,
+                target_ms REAL NOT NULL,
+                status TEXT NOT NULL,             -- pending | ok | stale | unavailable
+                price REAL, bar_end_ms REAL,
+                ret_pct REAL,                     -- return in the signalled direction, percent
+                PRIMARY KEY (card_id, asset, horizon_min)
+            );
+
             CREATE TABLE IF NOT EXISTS kv_cache (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
@@ -245,6 +270,92 @@ class TradingDatabase:
     async def max_card_seq(self) -> int:
         cur = await self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM card_events")
         return int((await cur.fetchone())[0])
+
+    # ─── Track record ─────────────────────────────────────────
+
+    async def track_register(self, legs: List[dict], horizons: List[int]) -> None:
+        """Insert legs (idempotent). Priced legs also get one pending row per horizon."""
+        for leg in legs:
+            cur = await self._db.execute("""
+                INSERT OR IGNORE INTO track_legs
+                (card_id, asset, direction, signal_ms, category, source, origin, confidence, conviction, status, reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (leg["card_id"], leg["asset"], leg["direction"], leg["signal_ms"], leg.get("category"),
+                  leg.get("source"), leg.get("origin"), leg.get("confidence"), leg.get("conviction"),
+                  leg["status"], leg.get("reason")))
+            if leg["status"] == "pending" and cur.rowcount:
+                await self._db.executemany(
+                    "INSERT OR IGNORE INTO track_returns (card_id, asset, horizon_min, target_ms, status) "
+                    "VALUES (?, ?, ?, ?, 'pending')",
+                    [(leg["card_id"], leg["asset"], h, leg["signal_ms"] + h * 60_000.0) for h in horizons])
+        await self._db.commit()
+
+    async def track_pending(self, limit: int = 500) -> List[dict]:
+        """Pending legs with their pending horizon rows, oldest first."""
+        cur = await self._db.execute(
+            "SELECT * FROM track_legs WHERE status = 'pending' ORDER BY signal_ms ASC LIMIT ?", (limit,))
+        legs = [dict(r) for r in await cur.fetchall()]
+        for leg in legs:
+            cur = await self._db.execute(
+                "SELECT horizon_min, target_ms FROM track_returns WHERE card_id = ? AND asset = ? AND status = 'pending' "
+                "ORDER BY horizon_min", (leg["card_id"], leg["asset"]))
+            leg["pending"] = [(r[0], r[1]) for r in await cur.fetchall()]
+        return legs
+
+    async def track_save_reference(self, card_id: str, asset: str, price: float, bar_end_ms: float) -> None:
+        await self._db.execute("UPDATE track_legs SET ref_price = ?, ref_bar_end_ms = ? WHERE card_id = ? AND asset = ?",
+                               (price, bar_end_ms, card_id, asset))
+        await self._db.commit()
+
+    async def track_save_return(self, card_id: str, asset: str, horizon_min: int, status: str,
+                                price: Optional[float] = None, bar_end_ms: Optional[float] = None,
+                                ret_pct: Optional[float] = None) -> None:
+        await self._db.execute(
+            "UPDATE track_returns SET status = ?, price = ?, bar_end_ms = ?, ret_pct = ? "
+            "WHERE card_id = ? AND asset = ? AND horizon_min = ?",
+            (status, price, bar_end_ms, ret_pct, card_id, asset, horizon_min))
+        await self._db.commit()
+
+    async def track_finish_leg(self, card_id: str, asset: str, status: str, reason: Optional[str] = None) -> None:
+        await self._db.execute("UPDATE track_legs SET status = ?, reason = ? WHERE card_id = ? AND asset = ?",
+                               (status, reason, card_id, asset))
+        if status == "failed":
+            await self._db.execute(
+                "UPDATE track_returns SET status = 'unavailable' WHERE card_id = ? AND asset = ? AND status = 'pending'",
+                (card_id, asset))
+        await self._db.commit()
+
+    async def track_sample_rows(self, since_ms: Optional[float] = None, include_invalidated: bool = True) -> List[dict]:
+        """One row per resolved (card, asset, horizon) return, joined with the card's grouping fields."""
+        sql = """
+            SELECT r.card_id, r.asset, r.horizon_min, r.ret_pct, l.category, l.source, l.origin, l.confidence,
+                   l.conviction, l.direction, l.signal_ms, c.status AS card_status
+            FROM track_returns r
+            JOIN track_legs l ON l.card_id = r.card_id AND l.asset = r.asset
+            LEFT JOIN cards c ON c.id = r.card_id
+            WHERE r.status = 'ok'"""
+        args: list = []
+        if since_ms is not None:
+            sql += " AND l.signal_ms >= ?"
+            args.append(since_ms)
+        if not include_invalidated:
+            sql += " AND COALESCE(c.status, 'active') != 'invalidated'"
+        cur = await self._db.execute(sql, args)
+        return [dict(r) for r in await cur.fetchall()]
+
+    async def track_coverage(self, since_ms: Optional[float] = None) -> dict:
+        args = [since_ms] if since_ms is not None else []
+        where = " WHERE signal_ms >= ?" if since_ms is not None else ""
+        cur = await self._db.execute(f"SELECT status, COUNT(*) FROM track_legs{where} GROUP BY status", args)
+        by_status = {r[0]: r[1] for r in await cur.fetchall()}
+        cur = await self._db.execute(
+            f"SELECT COUNT(DISTINCT card_id) FROM track_legs{where}", args)
+        cards = (await cur.fetchone())[0]
+        cur = await self._db.execute(
+            f"SELECT asset, COUNT(*) FROM track_legs{where}{' AND' if where else ' WHERE'} status = 'unpriced' GROUP BY asset",
+            args)
+        unpriced = {r[0]: r[1] for r in await cur.fetchall()}
+        return {"cards": cards, "legs": by_status, "unpriced_assets": unpriced}
 
     # ─── Signals ──────────────────────────────────────────────
 
