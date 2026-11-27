@@ -12,6 +12,7 @@ const state = {
     audioQueue: [],
     isPlaying: false,
     headlineCount: 0,
+    startingEquity: null,   // from /api/trading/status (executor.starting_equity)
     reconnectDelay: 1000,
     maxReconnectDelay: 30000,
     filters: {
@@ -508,8 +509,10 @@ function updatePositions(data) {
     // Update P&L strip
     updatePnlValue(dom.pnlEquity, data.equity, false);
     updatePnlValue(dom.pnlUnrealized, data.unrealized_pnl, true);
-    const totalPnl = (data.equity - 10000); // Assuming 10k starting
-    updatePnlValue(dom.pnlTotal, totalPnl, true);
+    if (typeof data.starting_equity === 'number') state.startingEquity = data.starting_equity;
+    if (typeof state.startingEquity === 'number') {
+        updatePnlValue(dom.pnlTotal, data.equity - state.startingEquity, true);
+    }
 
     // Update each position's P&L and Trailing states
     data.positions.forEach(pos => {
@@ -636,6 +639,7 @@ function updateTradingStatus(data) {
     }
 
     if (data.executor) {
+        if (typeof data.executor.starting_equity === 'number') state.startingEquity = data.executor.starting_equity;
         updatePnlValue(dom.pnlEquity, data.executor.equity, false);
         updatePnlValue(dom.pnlRealized, data.executor.realized_pnl, true);
         updatePnlValue(dom.pnlUnrealized, data.executor.unrealized_pnl, true);
@@ -670,6 +674,7 @@ async function fetchTradingStatus() {
         }
 
         if (data.executor) {
+            if (typeof data.executor.starting_equity === 'number') state.startingEquity = data.executor.starting_equity;
             updatePnlValue(dom.pnlEquity, data.executor.equity, false);
             updatePnlValue(dom.pnlRealized, data.executor.realized_pnl, true);
             updatePnlValue(dom.pnlUnrealized, data.executor.unrealized_pnl, true);

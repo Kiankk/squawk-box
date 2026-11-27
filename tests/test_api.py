@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
+import trading_config as cfg
 from executor import PaperExecutor
 from signal_manager import SignalManager
 
@@ -45,6 +46,9 @@ class FakeDB:
         pass
 
     async def close_trade(self, *a):
+        pass
+
+    async def save_risk_state(self, *a, **k):
         pass
 
 
@@ -95,6 +99,19 @@ def test_read_endpoints_open_to_everyone(remote):
     assert remote.get("/api/trading/positions").json() == []
     assert remote.get("/api/trading/status").json()["mode"] == "PAPER"
     assert remote.get("/api/trading/performance").status_code == 200
+
+
+def test_trading_status_exposes_starting_equity(local):
+    ex = local.get("/api/trading/status").json()["executor"]
+    assert ex["starting_equity"] == cfg.PAPER_STARTING_EQUITY
+    assert ex["equity"] == cfg.PAPER_STARTING_EQUITY
+
+
+def test_frontend_has_no_hardcoded_starting_equity():
+    import pathlib
+    js = (pathlib.Path(server.STATIC_DIR) / "app.js").read_text(encoding="utf-8")
+    assert "data.equity - 10000" not in js
+    assert "state.startingEquity" in js
 
 
 def test_index_served(local):
