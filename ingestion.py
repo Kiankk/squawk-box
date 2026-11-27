@@ -244,20 +244,23 @@ async def telegram_ingester(queue: asyncio.Queue, analyze_fn: Callable,
     try:
         from telethon import TelegramClient, events
     except ImportError:
-        logger.warning("Telethon not installed — Telegram ingester disabled")
+        logger.info("Telethon not installed - Telegram ingester disabled")
         return
     
-    # Reuse the existing session file from main.py (already authenticated)
-    session_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        'terminal_session'
+    # Session file: TG_SESSION env (default "terminal_session") next to this module.
+    # The session must already be authorized (see legacy/main.py for first-time login).
+    session_name = os.getenv('TG_SESSION', 'terminal_session')
+    session_path = session_name if os.path.isabs(session_name) else os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), session_name
     )
-    
-    # Check if existing session file exists
+
     if not os.path.exists(session_path + '.session'):
-        logger.warning("Telegram session file not found — run main.py first to authenticate")
+        logger.info(
+            "Telegram session file not found (%s.session) - Telegram ingester skipped. "
+            "Authenticate once with `python legacy/main.py` to enable it.", session_path
+        )
         return
-    
+
     client = TelegramClient(session_path, api_id, api_hash)
     
     try:
@@ -265,12 +268,12 @@ async def telegram_ingester(queue: asyncio.Queue, analyze_fn: Callable,
         await client.connect()
         
         if not await client.is_user_authorized():
-            logger.warning("Telegram session not authorized — run main.py first to authenticate")
+            logger.info("Telegram session not authorized - Telegram ingester skipped (run legacy/main.py to log in)")
             await client.disconnect()
             return
             
     except Exception as e:
-        logger.error(f"Telegram connection failed (is main.py running?): {e}")
+        logger.warning(f"Telegram connection failed - ingester skipped: {e}")
         return
     
     logger.info(f"Telegram Ingester started — listening to {len(TELEGRAM_CHANNELS)} channels")

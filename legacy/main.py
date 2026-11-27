@@ -1,5 +1,6 @@
 # main.py
 import os
+import sys
 import asyncio
 import aiohttp
 import feedparser
@@ -9,6 +10,9 @@ from dotenv import load_dotenv
 
 from rich.live import Live
 from rich.console import Console
+
+# Make the project root importable (filters.py lives one level up)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Import your custom libraries!
 from filters import analyze_text

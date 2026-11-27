@@ -83,8 +83,8 @@ ollama pull deepseek-r1:14b
 
 # 4. Configure credentials (.env)
 cp .env.example .env   # then edit
-#   TG_API_ID=...
-#   TG_API_HASH=...
+#   TG_API_ID=...       (optional: Telegram)
+#   TG_API_HASH=...     (optional: Telegram)
 #   OLLAMA_URL=http://localhost:11434
 #   EXECUTOR=paper            # or "binance"
 
@@ -92,8 +92,8 @@ cp .env.example .env   # then edit
 uvicorn server:app --reload
 # open http://localhost:8000
 
-# Or run the terminal-only squawk box
-python main.py
+# Or run the legacy terminal-only squawk box
+python legacy/main.py
 ```
 
 ---

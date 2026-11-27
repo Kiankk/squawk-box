@@ -24,3 +24,19 @@ logs/
 venv/
 env/
 ENV/
+
+# Telegram sessions
+*.session
+*.session-journal
+
+# Generated audio
+audio/
+static/audio/
+
+# Tests / tooling caches
+.pytest_cache/
+.ruff_cache/
+
+# Env variants (keep the example)
+.env.*
+!.env.example

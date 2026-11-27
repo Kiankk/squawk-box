@@ -461,19 +461,19 @@ async def startup():
     asyncio.create_task(price_monitor_loop(_executor))             # SL/TP monitoring
 
     # ─── Optional: Telegram ──────────────────────────────────
-    api_id = os.getenv('TG_API_ID')
-    api_hash = os.getenv('TG_API_HASH')
+    api_id = (os.getenv('TG_API_ID') or '').strip()
+    api_hash = (os.getenv('TG_API_HASH') or '').strip()
     if api_id and api_hash:
         try:
             from ingestion import telegram_ingester
             asyncio.create_task(
                 telegram_ingester(headline_queue, analyze_headline, int(api_id), api_hash)
             )
-            logger.info("✓ Telegram Ingester: ENABLED")
+            logger.info("Telegram Ingester: ENABLED (skips itself if no authorized session)")
         except Exception as e:
-            logger.warning(f"  Telegram Ingester: DISABLED ({e})")
+            logger.warning(f"Telegram Ingester: DISABLED ({e})")
     else:
-        logger.info("  Telegram Ingester: DISABLED (no credentials)")
+        logger.info("Telegram Ingester: skipped (TG_API_ID / TG_API_HASH not set) - RSS and SEC sources still run")
 
     logger.info("─" * 60)
     logger.info("  Dashboard:     http://localhost:8000")
