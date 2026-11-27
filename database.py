@@ -51,6 +51,7 @@ class TradingDatabase:
                 magnitude TEXT,
                 reasoning TEXT,
                 was_traded INTEGER DEFAULT 0,
+                signal_source TEXT DEFAULT 'llm',
                 created_at TEXT DEFAULT (datetime('now'))
             );
 
@@ -111,7 +112,15 @@ class TradingDatabase:
             CREATE INDEX IF NOT EXISTS idx_trades_instrument ON trades(instrument);
             CREATE INDEX IF NOT EXISTS idx_equity_ts ON equity_snapshots(timestamp);
         """)
+        await self._migrate()
         await self._db.commit()
+
+    async def _migrate(self):
+        """Additive migrations for databases created by older versions."""
+        cursor = await self._db.execute("PRAGMA table_info(signals)")
+        columns = {row[1] for row in await cursor.fetchall()}
+        if "signal_source" not in columns:
+            await self._db.execute("ALTER TABLE signals ADD COLUMN signal_source TEXT DEFAULT 'llm'")
 
     # ─── Signals ──────────────────────────────────────────────
 
@@ -120,15 +129,15 @@ class TradingDatabase:
         await self._db.execute("""
             INSERT OR IGNORE INTO signals
             (id, timestamp, headline_id, headline_text, source, category,
-             direction, instrument, confidence, urgency, magnitude, reasoning, was_traded)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             direction, instrument, confidence, urgency, magnitude, reasoning, was_traded, signal_source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             signal['id'], signal['timestamp'], signal.get('headline_id'),
             signal.get('headline_text', ''), signal.get('source', ''),
             signal.get('category', ''), signal['direction'], signal['instrument'],
             signal['confidence'], signal.get('urgency', ''),
             signal.get('magnitude', ''), signal.get('reasoning', ''),
-            signal.get('was_traded', 0)
+            signal.get('was_traded', 0), signal.get('signal_source', 'llm')
         ))
         await self._db.commit()
 

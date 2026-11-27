@@ -221,6 +221,7 @@ class SignalManager:
             "magnitude": llm_signal.magnitude,
             "reasoning": llm_signal.reasoning,
             "was_traded": 0,
+            "signal_source": llm_signal.signal_source,
         })
 
         # ─── Gate 1: Master kill switch ──────────────────────

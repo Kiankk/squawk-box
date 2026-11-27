@@ -181,10 +181,13 @@ async def health():
     }
 
     ollama_ok = False
+    llm_info = {"provider": cfg.LLM_PROVIDER, "base_url": cfg.OLLAMA_BASE_URL, "model": cfg.OLLAMA_MODEL}
     try:
         llm = await get_llm_engine()
         await llm.check_health()
         ollama_ok = llm.is_healthy
+        if hasattr(llm, "provider"):
+            llm_info = llm.provider.describe()
     except Exception as e:
         logger.debug(f"Health: LLM check failed: {e}")
 
@@ -204,7 +207,13 @@ async def health():
         "version": VERSION,
         "uptime_sec": uptime,
         "ingesters": ingesters,
-        "ollama": {"reachable": ollama_ok, "url": cfg.OLLAMA_BASE_URL, "model": cfg.OLLAMA_MODEL},
+        # "ollama" is kept for backwards compatibility; it reflects whichever provider is active.
+        "ollama": {"reachable": ollama_ok, "url": llm_info["base_url"], "model": llm_info["model"]},
+        "llm": {
+            **llm_info,
+            "reachable": ollama_ok,
+            "fallback_enabled": cfg.LLM_FALLBACK_ENABLED,
+        },
         "db": {"ok": db_ok},
         "executor": {
             "mode": "PAPER" if cfg.PAPER_MODE else "LIVE",
@@ -527,6 +536,7 @@ async def trading_dispatcher():
                         confirmations=hl.confirmations,
                         confirming_sources=list(hl.confirmation_sources),
                         reliability=hl.combined_reliability,
+                        impact=hl.impact,
                     )
 
                     if llm_signal:
@@ -540,6 +550,7 @@ async def trading_dispatcher():
                             "reasoning": llm_signal.reasoning,
                             "headline": llm_signal.headline_text[:120],
                             "is_tradeable": llm_signal.is_tradeable,
+                            "signal_source": llm_signal.signal_source,
                             "timestamp": llm_signal.timestamp,
                         })
 
@@ -597,7 +608,8 @@ async def _startup():
     # ─── Initialize LLM Engine ───────────────────────────────
     llm = await get_llm_engine()
     llm_status = "✓ CONNECTED" if llm.is_healthy else "⚠ UNAVAILABLE (will retry)"
-    logger.info(f"✓ LLM Engine ({cfg.OLLAMA_MODEL}): {llm_status}")
+    logger.info(f"✓ LLM Engine ({llm.provider.name}/{llm.provider.model}): {llm_status}"
+                + ("" if llm.is_healthy or not cfg.LLM_FALLBACK_ENABLED else " - rules fallback active"))
 
     # ─── Launch Core Tasks ───────────────────────────────────
     _spawn(dispatcher(), 'dispatcher')                              # Headlines → UI

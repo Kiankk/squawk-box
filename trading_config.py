@@ -19,6 +19,21 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "deepseek-r1:14b")
 OLLAMA_TIMEOUT = 60            # seconds — R1 thinking can be slow
 OLLAMA_MAX_CONCURRENT = 2      # max parallel LLM calls
 
+# Provider selection: "ollama" (default) or "openai_compatible" (any /chat/completions endpoint).
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").strip().lower()
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").strip()      # e.g. https://api.openai.com/v1
+LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
+LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
+LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "1024"))  # openai_compatible only
+
+# Rules-based fallback used when the LLM is unreachable (signal_source="rules_fallback").
+# Confidence is capped at RULES_FALLBACK_MAX_CONFIDENCE; keep it below MIN_CONFIDENCE (the
+# default) and fallback signals are shown but never traded. Raise it to >= MIN_CONFIDENCE to
+# let the deterministic rules trade while the LLM is down.
+LLM_FALLBACK_ENABLED = os.getenv("LLM_FALLBACK", "1").strip().lower() not in ("0", "false", "no", "off")
+RULES_FALLBACK_MAX_CONFIDENCE = float(os.getenv("RULES_FALLBACK_MAX_CONFIDENCE", "0.70"))
+LLM_REPROBE_SEC = 15           # minimum seconds between health re-probes while the LLM is down
+
 # ═══════════════════════════════════════════════════════════════
 #  Trading Mode
 # ═══════════════════════════════════════════════════════════════

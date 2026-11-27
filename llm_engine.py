@@ -1,8 +1,9 @@
 # llm_engine.py
 """
-DeepSeek R1 14B LLM Engine for real-time headline analysis.
-Connects to a local Ollama instance and generates structured trade signals
-from breaking financial news.
+LLM engine for real-time headline analysis.
+Sends breaking financial news to a pluggable LLM provider (local Ollama by default,
+or any OpenAI-compatible endpoint, see llm_providers.py) and generates structured
+trade signals. Degrades to a deterministic rules-based signal when the LLM is down.
 
 Key design decisions:
 - Uses structured JSON output with strict schema enforcement
@@ -22,6 +23,7 @@ from typing import Optional, Dict
 from dataclasses import dataclass, asdict
 
 import trading_config as cfg
+from llm_providers import LLMProvider, ProviderError, create_provider
 
 logger = logging.getLogger("squawkbox.llm")
 
@@ -44,6 +46,7 @@ class LLMSignal:
     source: str             # Where the headline came from
     category: str           # Filter category
     timestamp: str          # When analyzed
+    signal_source: str = "llm"  # "llm" | "rules_fallback" | "recorded" (where the signal itself came from)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -121,10 +124,46 @@ You MUST respond with ONLY a valid JSON object, no other text:
 #  LLM Engine
 # ═══════════════════════════════════════════════════════════════
 
-class LLMEngine:
-    """Async engine for analyzing headlines via local DeepSeek R1 14B."""
+def build_user_prompt(
+    headline_text: str,
+    source: str,
+    category: str,
+    sentiment: str,
+    confirmations: int = 1,
+    confirming_sources: Optional[list] = None,
+    reliability: Optional[float] = None,
+    priority: Optional[int] = None,
+) -> str:
+    """User-side prompt: the headline plus every piece of evidence the pipeline has on it."""
+    evidence = ""
+    if confirmations > 1:
+        names = f" ({', '.join(confirming_sources)})" if confirming_sources else ""
+        evidence += f"Confirmed by {confirmations} independent sources{names}.\n"
+    if reliability is not None:
+        evidence += f"Source reliability score: {reliability:.2f} (0-1).\n"
+    if priority is not None:
+        evidence += f"Filter priority: {priority} (0-3).\n"
+    return (
+        f"BREAKING HEADLINE:\n"
+        f"\"{headline_text}\"\n\n"
+        f"Source: {source}\n"
+        f"Category: {category}\n"
+        f"Initial Sentiment: {sentiment}\n"
+        f"{evidence}\n"
+        f"Analyze this headline and respond with the JSON trade signal."
+    )
 
-    def __init__(self):
+
+class LLMEngine:
+    """
+    Async engine that analyses headlines through a pluggable LLM provider
+    (Ollama by default, or any OpenAI-compatible endpoint). When the LLM is
+    unreachable it degrades to the deterministic rules-based signal
+    (signal_source="rules_fallback") instead of going silent.
+    """
+
+    def __init__(self, provider: Optional[LLMProvider] = None):
+        self.provider: LLMProvider = provider or create_provider()
         self._semaphore = asyncio.Semaphore(cfg.OLLAMA_MAX_CONCURRENT)
         self._session: Optional[aiohttp.ClientSession] = None
         self._cache: Dict[str, LLMSignal] = {}  # headline_hash → signal
@@ -132,16 +171,22 @@ class LLMEngine:
             "total_calls": 0,
             "cache_hits": 0,
             "errors": 0,
+            "fallbacks": 0,
             "avg_latency_ms": 0,
             "total_latency_ms": 0,
         }
         self._healthy = False
+        self._last_probe = 0.0
+        self._health_detail = ""
+
+    def _ensure_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=cfg.OLLAMA_TIMEOUT))
+        return self._session
 
     async def start(self):
-        """Initialize the HTTP session and verify Ollama is running."""
-        self._session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=cfg.OLLAMA_TIMEOUT)
-        )
+        """Initialize the HTTP session and probe the provider."""
+        self._ensure_session()
         await self._health_check()
 
     async def stop(self):
@@ -149,39 +194,19 @@ class LLMEngine:
             await self._session.close()
 
     async def _health_check(self):
-        """Verify Ollama is running and the model is available."""
-        try:
-            async with self._session.get(
-                f"{cfg.OLLAMA_BASE_URL}/api/tags", timeout=aiohttp.ClientTimeout(total=3)
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    models = [m.get('name', '') for m in data.get('models', [])]
-                    # Check if our model is available (handle tag variations)
-                    model_base = cfg.OLLAMA_MODEL.split(':')[0]
-                    available = any(model_base in m for m in models)
-                    if available:
-                        self._healthy = True
-                        logger.info(f"✓ Ollama connected — model '{cfg.OLLAMA_MODEL}' ready")
-                    else:
-                        logger.warning(
-                            f"⚠ Ollama running but model '{cfg.OLLAMA_MODEL}' not found. "
-                            f"Available: {models}. Run: ollama pull {cfg.OLLAMA_MODEL}"
-                        )
-                        self._healthy = False
-                else:
-                    logger.error(f"Ollama health check failed: HTTP {resp.status}")
-                    self._healthy = False
-        except Exception as e:
-            logger.error(f"Cannot reach Ollama at {cfg.OLLAMA_BASE_URL}: {e}")
-            self._healthy = False
+        """Probe the provider; remember the verdict and why."""
+        self._last_probe = time.monotonic()
+        result = await self.provider.health(self._ensure_session())
+        self._healthy = result.ok
+        self._health_detail = result.detail
+        label = f"{self.provider.name} ({self.provider.model})"
+        if result.ok:
+            logger.info(f"✓ LLM connected - {label}: {result.detail}")
+        else:
+            logger.warning(f"⚠ LLM unavailable - {label}: {result.detail}")
 
     async def check_health(self) -> bool:
-        """Re-probe Ollama (3s timeout) and return whether the model is available."""
-        if self._session is None:
-            self._session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=cfg.OLLAMA_TIMEOUT)
-            )
+        """Re-probe the provider and return whether it is usable."""
         await self._health_check()
         return self._healthy
 
@@ -190,13 +215,33 @@ class LLMEngine:
         return self._healthy
 
     @property
+    def health_detail(self) -> str:
+        return self._health_detail
+
+    @property
     def stats(self) -> dict:
-        return self._stats.copy()
+        return {**self._stats, "provider": self.provider.name, "model": self.provider.model}
 
     def _make_cache_key(self, text: str) -> str:
         """Generate a cache key from headline text."""
         normalized = re.sub(r'\s+', ' ', text.lower().strip())
         return hashlib.blake2b(normalized.encode(), digest_size=8).hexdigest()
+
+    def _fallback(
+        self, headline_text, headline_id, source, category, priority, impact, confirmations, reliability, why: str
+    ) -> Optional[LLMSignal]:
+        """Deterministic rules signal used while the LLM is unreachable."""
+        if not cfg.LLM_FALLBACK_ENABLED:
+            return None
+        from rules_signal import rules_signal
+        self._stats["fallbacks"] += 1
+        sig = rules_signal(
+            headline_text, headline_id=headline_id, source=source, category=category,
+            priority=priority, impact=impact, confirmations=confirmations, reliability=reliability,
+        )
+        logger.info(f"↩ rules fallback ({why}): {sig.direction} {sig.instrument} conf={sig.confidence:.2f} "
+                    f"| {headline_text[:60]}")
+        return sig
 
     async def analyze_headline(
         self,
@@ -209,16 +254,24 @@ class LLMEngine:
         confirmations: int = 1,
         confirming_sources: Optional[list] = None,
         reliability: Optional[float] = None,
+        impact: Optional[int] = None,
     ) -> Optional[LLMSignal]:
         """
-        Send a headline to DeepSeek R1 14B and get a structured trade signal.
-        Returns None if analysis fails or Ollama is unreachable.
+        Analyse a headline and return a structured signal.
+
+        Returns an LLM signal when the provider answers, a rules-based signal
+        (signal_source="rules_fallback") when the provider is unreachable or
+        errors out, and None only when the provider answered with something
+        unparseable or the fallback is disabled.
         """
+        fb_args = (headline_text, headline_id, source, category, priority, impact, confirmations, reliability)
+
         if not self._healthy:
-            await self._health_check()
+            # Don't hammer a dead endpoint: re-probe at most every LLM_REPROBE_SEC.
+            if time.monotonic() - self._last_probe >= cfg.LLM_REPROBE_SEC:
+                await self._health_check()
             if not self._healthy:
-                logger.debug("Ollama unavailable — skipping LLM analysis")
-                return None
+                return self._fallback(*fb_args, why="LLM unreachable")
 
         # Check cache
         cache_key = self._make_cache_key(headline_text)
@@ -229,14 +282,19 @@ class LLMEngine:
 
         # Acquire semaphore to limit concurrent calls
         async with self._semaphore:
-            return await self._call_ollama(
+            signal, reachable = await self._call_llm(
                 headline_text, headline_id, source, category, sentiment, cache_key,
                 confirmations=confirmations,
                 confirming_sources=confirming_sources,
                 reliability=reliability,
+                priority=priority,
             )
+        if signal is None and not reachable:
+            self._healthy = False          # force a re-probe before the next real call
+            return self._fallback(*fb_args, why="LLM call failed")
+        return signal
 
-    async def _call_ollama(
+    async def _call_llm(
         self,
         headline_text: str,
         headline_id: str,
@@ -247,95 +305,51 @@ class LLMEngine:
         confirmations: int = 1,
         confirming_sources: Optional[list] = None,
         reliability: Optional[float] = None,
-    ) -> Optional[LLMSignal]:
-        """Make the actual API call to Ollama."""
-        evidence = ""
-        if confirmations > 1:
-            names = f" ({', '.join(confirming_sources)})" if confirming_sources else ""
-            evidence += f"Confirmed by {confirmations} independent sources{names}.\n"
-        if reliability is not None:
-            evidence += f"Source reliability score: {reliability:.2f} (0-1).\n"
-        user_prompt = (
-            f"BREAKING HEADLINE:\n"
-            f"\"{headline_text}\"\n\n"
-            f"Source: {source}\n"
-            f"Category: {category}\n"
-            f"Initial Sentiment: {sentiment}\n"
-            f"{evidence}\n"
-            f"Analyze this headline and respond with the JSON trade signal."
+        priority: Optional[int] = None,
+    ):
+        """
+        One provider round trip. Returns (signal_or_None, reachable). reachable=False means a
+        transport/HTTP failure (fallback territory); reachable=True with None means the model
+        answered but the answer could not be parsed.
+        """
+        user_prompt = build_user_prompt(
+            headline_text, source, category, sentiment,
+            confirmations=confirmations, confirming_sources=confirming_sources,
+            reliability=reliability, priority=priority,
         )
-
-        payload = {
-            "model": cfg.OLLAMA_MODEL,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt}
-            ],
-            "stream": False,
-            "options": {
-                "temperature": 0.0,
-                "num_predict": 4096,       # Needs to be large to accommodate <think> reasoning tags
-                "top_p": 0.9,
-            }
-        }
-
         start_time = time.perf_counter()
-
         try:
-            async with self._session.post(
-                f"{cfg.OLLAMA_BASE_URL}/api/chat",
-                json=payload
-            ) as resp:
-                elapsed_ms = (time.perf_counter() - start_time) * 1000
-                self._stats["total_calls"] += 1
-                self._stats["total_latency_ms"] += elapsed_ms
-                self._stats["avg_latency_ms"] = (
-                    self._stats["total_latency_ms"] / self._stats["total_calls"]
-                )
-
-                if resp.status != 200:
-                    error_text = await resp.text()
-                    logger.error(f"Ollama HTTP {resp.status}: {error_text[:200]}")
-                    self._stats["errors"] += 1
-                    return None
-
-                data = await resp.json()
-                raw_content = data.get("message", {}).get("content", "")
-
-                # Parse the LLM response
-                signal = self._parse_response(
-                    raw_content, headline_text, headline_id,
-                    source, category
-                )
-
-                if signal:
-                    self._cache[cache_key] = signal
-                    # Keep cache bounded
-                    if len(self._cache) > 500:
-                        oldest = list(self._cache.keys())[:100]
-                        for k in oldest:
-                            del self._cache[k]
-
-                    logger.info(
-                        f"🧠 LLM [{elapsed_ms:.0f}ms] "
-                        f"{signal.direction} {signal.instrument} "
-                        f"conf={signal.confidence:.2f} | {headline_text[:60]}"
-                    )
-                else:
-                    logger.warning(f"LLM parse failed [{elapsed_ms:.0f}ms]: {raw_content[:200]}")
-                    self._stats["errors"] += 1
-
-                return signal
-
-        except asyncio.TimeoutError:
+            raw_content = await self.provider.complete(self._ensure_session(), SYSTEM_PROMPT, user_prompt)
+        except (ProviderError, asyncio.TimeoutError) as e:
             elapsed_ms = (time.perf_counter() - start_time) * 1000
-            logger.error(f"Ollama timeout after {elapsed_ms:.0f}ms")
+            logger.error(f"LLM call failed after {elapsed_ms:.0f}ms: {e or 'timeout'}")
             self._stats["errors"] += 1
-            return None
+            return None, False
         except Exception as e:
-            logger.error(f"Ollama call failed: {e}")
+            logger.error(f"LLM call failed: {type(e).__name__}: {e}")
             self._stats["errors"] += 1
-            return None
+            return None, False
+
+        elapsed_ms = (time.perf_counter() - start_time) * 1000
+        self._stats["total_calls"] += 1
+        self._stats["total_latency_ms"] += elapsed_ms
+        self._stats["avg_latency_ms"] = self._stats["total_latency_ms"] / self._stats["total_calls"]
+
+        signal = self._parse_response(raw_content, headline_text, headline_id, source, category)
+        if signal:
+            self._cache[cache_key] = signal
+            # Keep cache bounded
+            if len(self._cache) > 500:
+                for k in list(self._cache.keys())[:100]:
+                    del self._cache[k]
+            logger.info(
+                f"🧠 LLM [{elapsed_ms:.0f}ms] {signal.direction} {signal.instrument} "
+                f"conf={signal.confidence:.2f} | {headline_text[:60]}"
+            )
+        else:
+            logger.warning(f"LLM parse failed [{elapsed_ms:.0f}ms]: {raw_content[:200]}")
+            self._stats["errors"] += 1
+        return signal, True
 
     def _parse_response(
         self,
