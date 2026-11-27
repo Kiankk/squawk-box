@@ -2,37 +2,49 @@
 
 # ⚡ Squawk Box
 
-### Real-time financial news trading engine. Listens to the firehose, reasons with an LLM, pulls the trigger.
+### The self-hosted news-trading desk: 40 live sources in, one LLM-scored signal out, risk-managed execution at the end.
 
-![News Feed](docs/news-feed.jpg)
-
-</div>
-
-When Trump tweets a tariff, when Powell opens his mouth, when a missile hits a tanker in the Strait of Hormuz — futures move in the first 30 seconds. **Squawk Box** is built to be in the trade before the headline finishes loading on Bloomberg.
-
----
-
-## 🔥 What It Does
-
-A full-stack, end-to-end news trading pipeline running locally on your own machine:
-
-1. **Ingests** breaking news from Telegram channels, Google News, Yahoo Finance, FinancialJuice, and SEC EDGAR — concurrently, in real time.
-2. **Filters** the noise with a hand-tuned regex matrix that knows what actually moves ES, NQ, BTC, gold, and oil.
-3. **Reasons** about each surviving headline with a locally-hosted **DeepSeek R1 14B** LLM (via Ollama) — extracting direction, instrument, confidence, urgency, and magnitude as structured JSON.
-4. **Executes** trades automatically through a paper-trading simulator *or* live Binance Futures, with tight stops, trailing exits, position sizing tiers, and daily loss circuit breakers.
-5. **Broadcasts** everything to a live web dashboard over WebSockets — with a text-to-speech squawk so you literally *hear* the news as it breaks.
-
----
-
-## 📺 The Dashboard
-
-<div align="center">
-
-**Live trading view — LLM signals, open positions, equity curve, and market mood, all in one pane.**
+[![CI](https://github.com/Kiankk/squawk-box/actions/workflows/ci.yml/badge.svg)](https://github.com/Kiankk/squawk-box/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
+![Mode](https://img.shields.io/badge/default-paper%20trading-green)
 
 ![Trading View](docs/trading-view.png)
 
-**The news firehose — every headline tagged by source and category, in real time.**
+</div>
+
+When the Fed publishes a statement, when a tariff lands, when a tanker is hit in the Strait of Hormuz, markets move in seconds. Squawk Box watches the sources that matter, decides whether a headline is tradeable, and hands it to a risk-gated executor, all on your own machine. Paper trading is the default and nothing leaves your computer unless you configure it to.
+
+> **Research software, not financial advice.** News trading is hard and a language model can be wrong. Nothing here is a promise of profit. See [Safety](#-safety-first).
+
+---
+
+## ✨ What you get
+
+| | |
+|---|---|
+| 📡 **40 verified sources** | Fed, ECB, BoE, BoJ, BLS, Census, EIA, White House, SEC (press and 8-K), CNBC, WSJ, FT, MarketWatch, BBC, investingLive, FinancialJuice, crypto desks, plus targeted Google News queries. Optional Telegram channels. |
+| 🧬 **Cross-source dedup** | The same story from five outlets becomes one headline with a confirmation count, not five trades. Reversals ("raises" vs "cuts", "agrees" vs "rejects") are deliberately kept apart. |
+| 🎯 **Impact-scored filtering** | Regex matrix with 13 categories, a noise gate for clickbait, negation-aware sentiment and a 0-100 impact score. |
+| 🧠 **Pluggable LLM** | Local Ollama (DeepSeek R1 by default) or any OpenAI-compatible endpoint. Strict output validation: bad confidence values or unknown instruments become `NO_TRADE`. |
+| 🛟 **Graceful degradation** | If the model is down, a deterministic rules-based signal keeps the dashboard informative. Its confidence is capped below the trading threshold, so it never trades by default. |
+| 🛡️ **Real risk management** | Position-size tiers, per-instrument cooldowns, conflict suppression, trailing stops, max duration, max open positions, and a daily loss breaker (USD or %) that survives restarts. |
+| 🔔 **Alerts** | Discord, Slack and Telegram-bot webhooks with rate limiting and retries. |
+| 🧪 **Backtester** | Replay historical headlines through the same risk rules with next-bar fills, fees, slippage and the conservative stop-first rule. Outputs metrics and an HTML report. |
+| 🖥️ **Live dashboard** | Headlines, signals, positions, equity curve, market mood, source health and optional text-to-speech squawk. |
+| 🔒 **Secure by default** | Binds to localhost, optional API key, CSRF header and Origin checks, WebSocket origin check. |
+| 📦 **Ships ready** | Docker, docker-compose, Makefile, `squawkbox doctor` setup check, 300+ offline tests, CI. |
+
+---
+
+## 🖼️ Screenshots
+
+<div align="center">
+
+**Trading view: signals, positions, equity curve and market mood**
+
+![Trading View](docs/trading-view.png)
+
+**News feed: every headline tagged by source, category and confirmations**
 
 ![News Feed](docs/news-feed.jpg)
 
@@ -40,130 +52,142 @@ A full-stack, end-to-end news trading pipeline running locally on your own machi
 
 ---
 
-## ⚡ Why This Is Different
+## 🏗️ How it works
 
-Most "news trading" repos stop at sentiment scoring on Twitter. This one is the whole stack:
+```
+ 40 feeds + Telegram ─▶ ingestion ─▶ dedup ─▶ filters ─▶ LLM (or rules fallback)
+                                                              │
+        dashboard / WebSocket ◀── alerts ◀── signal manager (risk gates)
+                                                              │
+                                                     paper │ Binance executor
+```
 
-- **Source-aware filtering** — FinancialJuice headlines (pre-curated by pros) get a fast lane; raw RSS runs the strict regex gauntlet.
-- **Structured LLM signals** — no vibes-based sentiment. Every signal is a typed `LLMSignal` with `direction`, `confidence`, `urgency`, `magnitude`, and reasoning. R1's `<think>` chain-of-thought is stripped before parsing.
-- **Two-tier urgency** — critical headlines (Fed, Trump, geopolitics) jump the queue; everything else gets batched.
-- **Real risk management** — per-instrument cooldowns, conflicting-signal suppression, trailing stops, max-duration auto-close, daily loss caps. Not a toy.
-- **Local-first** — your model, your data, your machine. No OpenAI key, no subscription.
-
----
-
-## 🧠 The Stack
-
-| Layer | Tech |
-|---|---|
-| News ingestion | `aiohttp`, `feedparser`, `telethon` (Telegram MTProto) |
-| Filtering | Tiered regex matrix in `filters.py` (Fed Speak, Macro Data, Trump Policy, Geo Risk, Commodities, Flow) |
-| Reasoning | Local **DeepSeek R1 14B** via **Ollama** |
-| Backend | `FastAPI` + WebSockets |
-| Persistence | `aiosqlite` |
-| Execution | Paper executor *or* live **Binance Futures** via `ccxt` |
-| Audio | `edge-tts` for text-to-speech squawk |
-| Terminal UI | `rich` Live dashboard |
-| Web UI | Vanilla JS + WebSocket stream |
+Details and a full diagram are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
-## 🚀 Quick Start
+## 🚀 Quick start
+
+**Requirements:** Python 3.11+ and, for the default model, [Ollama](https://ollama.com).
 
 ```bash
-# 1. Clone
 git clone https://github.com/Kiankk/squawk-box.git
 cd squawk-box
-
-# 2. Install
 pip install -r requirements.txt
 
-# 3. Pull the model
-ollama pull deepseek-r1:14b
+ollama pull deepseek-r1:14b      # skip if you use an OpenAI-compatible provider
+cp .env.example .env             # then edit; every setting is optional to start
 
-# 4. Configure credentials (.env)
-cp .env.example .env   # then edit
-#   TG_API_ID=...       (optional: Telegram)
-#   TG_API_HASH=...     (optional: Telegram)
-#   OLLAMA_URL=http://localhost:11434
-#   EXECUTOR=paper            # or "binance"
+python -m squawkbox doctor       # checks config, database, model and feeds, and tells you how to fix problems
+python -m squawkbox run          # dashboard at http://127.0.0.1:8000
+```
 
-# 5. Run the full stack
-uvicorn server:app --reload
-# open http://localhost:8000
+### Docker
 
-# Or run the legacy terminal-only squawk box
-python legacy/main.py
+```bash
+cp .env.example .env
+make docker-up                   # app only
+make docker-up WITH_OLLAMA=1     # app + bundled Ollama
+```
+
+When the dashboard is reached through a published Docker port, set `SQUAWK_API_KEY` in `.env`. The trading buttons ask for it once.
+
+### No GPU? Use a hosted model
+
+```env
+LLM_PROVIDER=openai_compatible
+LLM_BASE_URL=https://your-endpoint/v1
+LLM_API_KEY=...
+LLM_MODEL=...
 ```
 
 ---
 
-## 🎛️ Configuration Highlights
+## 🧪 Backtesting
 
-Everything tunable lives in `trading_config.py`:
+Try it on the bundled **synthetic** sample (made-up data that shows the harness works, not how the strategy performs):
 
-```python
-MIN_CONFIDENCE      = 0.75   # LLM confidence floor
-HIGH_CONFIDENCE     = 0.85   # bump to medium size
-ULTRA_CONFIDENCE    = 0.93   # max size
-MAX_OPEN_POSITIONS  = 3
-MAX_DAILY_LOSS_USD  = 500
-DEFAULT_STOP_LOSS_PCT      = 0.5    # tight scalp stops
-DEFAULT_TAKE_PROFIT_RATIO  = 2.0    # 1:2 R:R
-ENABLE_TRAILING_STOP       = True
+```bash
+make backtest-demo
 ```
 
-Position sizing scales with model confidence — small, medium, or large.
+Backtest your own history by exporting what the live system recorded:
+
+```bash
+python -m backtest.export --help
+python -m backtest --headlines my_headlines.jsonl --prices-source ccxt --exchange binance --timeframe 1m
+```
+
+Signals fill at the **next bar open** after the headline, never on the bar it arrived in. If a stop and target are both hit in one bar, the stop wins. Read [docs/BACKTESTING.md](docs/BACKTESTING.md) for the file formats and the known limits, such as drawdown measured on closed trades only.
 
 ---
 
-## 📊 What You See
+## ⚙️ Configuration
 
-- A live web dashboard showing every headline as it lands, color-coded by category.
-- LLM verdicts streamed in: `SHORT DXY · conf 0.85 · IMMEDIATE · TRADEABLE — "China sets yuan midpoint at strongest level since 2023"`.
-- Open positions with live P&L, trailing stops, time-to-auto-close.
-- Equity curve, win rate, daily trade count, and market mood — all on one screen.
+Everything is controlled by environment variables (see [.env.example](.env.example)) and `trading_config.py`. The full reference is [docs/CONFIGURATION.md](docs/CONFIGURATION.md). The common ones:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EXECUTOR` | `paper` | `paper` or `binance` |
+| `LLM_PROVIDER` | `ollama` | `ollama` or `openai_compatible` |
+| `MAX_DAILY_LOSS_USD` / `MAX_DAILY_LOSS_PCT` | `500` / `5` | Daily circuit breaker; the tighter limit applies |
+| `SQUAWK_API_KEY` | empty | Protects trading controls |
+| `SQUAWK_DISABLED_SOURCES` | empty | Turn individual feeds off |
+| `DISCORD_WEBHOOK_URL`, `SLACK_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN` | empty | Alert channels |
+
+Sources live in `sources.py` with a reliability weight and poll interval. Official sources such as the Fed and BLS carry the highest weights.
 
 ---
 
-## API & Operations
+## 🔌 API
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/health` | uptime, ingester status, Ollama reachability, DB, executor mode |
-| `GET /api/sources` | source registry with per-source health (last ok/error, items, failures) |
-| `POST /api/trading/toggle`, `/close-all`, `/close/{id}` | require `X-API-Key` when `SQUAWK_API_KEY` is set, otherwise localhost only and the request must send `X-Requested-With: squawkbox` (cross-origin `Origin`/`Referer` values are refused). `toggle` takes `{"enabled": true|false}` |
-
-Sources live in `sources.py` (id, reliability weight, poll interval); disable any with `SQUAWK_DISABLED_SOURCES`.
-Telegram is optional: without credentials the server starts normally. The server binds to `127.0.0.1` by default (`SQUAWK_HOST`).
-Run the tests with `pip install -r requirements-dev.txt && python -m pytest`.
+| `GET /api/health` | Uptime, ingesters, model reachability, database, executor mode |
+| `GET /api/sources` | Per-source health: last success, last error, items seen, failures |
+| `GET /api/headlines`, `/api/stats`, `/api/prices` | Recent headlines, counters, live prices |
+| `GET /api/trading/status`, `/positions`, `/trades`, `/signals`, `/performance` | Trading state |
+| `POST /api/trading/toggle`, `/close-all`, `/close/{id}` | Controls. Require `X-API-Key` when a key is set, otherwise localhost only plus an `X-Requested-With: squawkbox` header. `toggle` takes `{"enabled": true\|false}` |
+| `WS /ws` | Live stream for the dashboard |
 
 ---
 
-## ⚠️ Disclaimer
+## 🛡️ Safety first
 
-This is a research project. News trading is brutal, the LLM can be wrong, and live execution against Binance Futures **will lose you real money** if you misconfigure it. Default mode is paper trading. Leave it there until you know exactly what every knob does. Not financial advice.
+- **Paper by default.** `EXECUTOR=binance` runs on the Binance **testnet** unless you also set `BINANCE_LIVE_CONFIRM` to the exact confirmation phrase from `.env.example`. Without API keys it falls back to paper.
+- **Unverified state never trades.** The Binance executor refuses new entries until it has checked your balance and existing positions. Exits are always allowed.
+- **Exchange-side protection.** Stops and targets are placed on the exchange and exits are reduce-only.
+- **The exchange code is tested against fake exchanges only.** Run it on the testnet for a good while before you consider real money.
+- **The model is not trusted.** Confidence is validated, unknown instruments are rejected, and fallback signals cannot trade at default settings.
+- The default server binds to `127.0.0.1`. Put it behind TLS and set `SQUAWK_API_KEY` before exposing it anywhere.
+
+---
+
+## 🧰 Development
+
+```bash
+pip install -r requirements-dev.txt
+make check          # ruff + pytest, same as CI
+```
+
+The suite runs fully offline. Contributions are welcome: if the filters miss a headline type, open an issue with the source and timestamp.
 
 ---
 
 ## 🗺️ Roadmap
 
-- [ ] Twitter/X firehose integration
-- [ ] Multi-model voting (R1 + Llama + Qwen ensemble)
-- [ ] Backtesting harness against historical headline archives
-- [ ] Discord/Telegram alert webhooks
+- [ ] X/Twitter ingestion
+- [ ] Multi-model voting (ensemble of local models)
+- [ ] Per-bar mark-to-market drawdown in the backtester
+- [ ] More instruments on the live executor (currently crypto perpetuals)
 - [ ] Browser extension for one-click headline injection
 
----
-
-## 🤝 Contributing
-
-Issues and PRs welcome. If you find a category of headline this misses, open an issue with the source and timestamp — the filter matrix gets sharper every iteration.
+See [CHANGELOG.md](CHANGELOG.md) for what has shipped.
 
 ---
 
 <div align="center">
 
-⭐ **Star this repo** if you want to follow along — this is going to keep getting better.
+⭐ Star the repo to follow along.
 
 </div>
