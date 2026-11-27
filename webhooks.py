@@ -85,12 +85,16 @@ class WebhookDispatcher:
         self._queues: Dict[str, Deque[dict]] = {}
         self._tasks: Dict[str, asyncio.Task] = {}
         self._session = None
+        self.closed = False
+        self.unregister: Optional[Callable[[], None]] = None      # set by the owner: detaches on_card_event from the card service
         self.stats = {"queued": 0, "delivered": 0, "failed": 0, "retries": 0, "dropped_full": 0, "filtered": 0}
 
     # ─── producer ───
 
     async def on_card_event(self, event: dict) -> None:
         """Card listener. Never raises into the pipeline."""
+        if self.closed:
+            return
         try:
             for sub in await asyncio.to_thread(self.store.webhook_subscribers):
                 view = sub.entitled(event["card"])
@@ -102,6 +106,8 @@ class WebhookDispatcher:
             logger.warning(f"webhook dispatch failed: {e}")
 
     def _enqueue(self, key_id: str, item: dict) -> None:
+        if self.closed:
+            return                                        # shut down: never start a delivery task again
         q = self._queues.setdefault(key_id, deque())
         if len(q) >= self.queue_size:
             q.popleft()
@@ -131,9 +137,18 @@ class WebhookDispatcher:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def close(self) -> None:
+        # Stop the producers first, so nothing can queue a new task while the old ones are being cancelled.
+        self.closed = True
+        if self.unregister is not None:
+            try:
+                self.unregister()
+            except Exception as e:
+                logger.debug(f"webhook listener was not registered: {e}")
         for t in list(self._tasks.values()):
             t.cancel()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        self._tasks.clear()
+        self._queues.clear()
         if self._session is not None:
             await self._session.close()
 

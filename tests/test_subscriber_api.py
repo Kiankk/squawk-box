@@ -815,3 +815,18 @@ def test_entitled_view_filters_conflicts_and_strips_internals():
     assert len(c["conflicts"]) == 2 and c["playbook"] and "merged" in c["extra"]                  # original untouched
     full = subs.Subscriber("k", "n", "pro", 1, None, None).entitled(c)
     assert full["playbook"] is None and len(full["conflicts"]) == 2
+
+
+async def test_webhook_close_unregisters_the_listener_and_refuses_new_tasks(env):
+    import card_service
+    _, _, _ = hooked(env)
+    service = card_service.CardService(lambda: _const(env.db), sc.CardConfig())
+    d = make_dispatcher(env, Sender())
+    service.add_listener(d.on_card_event)
+    d.unregister = lambda: service.remove_listener(d.on_card_event)
+    assert d.on_card_event in service.listeners
+    await d.close()
+    assert d.on_card_event not in service.listeners                                   # producers detached first
+    await d.on_card_event(event(card("late")))                                         # a late event is ignored
+    d._enqueue("anything", {"seq": 1, "type": "card", "ts_ms": T0, "card": card("late"), "delivery": "x"})
+    assert d._tasks == {} and d.stats["queued"] == 0 and d._sender.calls == []

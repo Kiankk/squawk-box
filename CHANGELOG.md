@@ -97,6 +97,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Webhook shutdown race.** `WebhookDispatcher.close()` now detaches its card listener first and refuses new delivery tasks afterwards, so
+  an event arriving mid-shutdown can no longer start a task that outlives the close.
 - **Briefing "yesterday" and late starts.** On Monday (or a weekend) the track-record section now reports the previous weekday, Friday,
   instead of an empty Sunday. A process that starts after the day's scheduled time with nothing sent for that day delivers the briefing
   immediately (the last-sent date was already persisted, so it never sends twice).

@@ -38,6 +38,10 @@ class CardService:
         if fn not in self.listeners:
             self.listeners.append(fn)
 
+    def remove_listener(self, fn: Listener) -> None:
+        if fn in self.listeners:
+            self.listeners.remove(fn)
+
     async def start(self, hours: float = 6.0) -> int:
         """Reload recent cards so conflicts and invalidations work across a restart."""
         db = await self._get_db()

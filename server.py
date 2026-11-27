@@ -1041,6 +1041,7 @@ async def _startup():
         from webhooks import WebhookDispatcher
         subscriber_api.state.webhooks = WebhookDispatcher(subscriber_api.state.store)
         card_service.add_listener(subscriber_api.state.webhooks.on_card_event)   # per-subscriber webhooks
+        subscriber_api.state.webhooks.unregister = lambda: card_service.remove_listener(subscriber_api.state.webhooks.on_card_event)
         n_keys = len(await asyncio.to_thread(subscriber_api.state.store.list))
         n_hooks = len(await asyncio.to_thread(subscriber_api.state.store.webhook_subscribers))
         logger.info(f"✓ Subscriber API: {n_keys} keys, {n_hooks} with webhooks")
