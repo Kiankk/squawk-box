@@ -97,6 +97,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Playbook precision.** A foreign central bank headline no longer gets US legs just because "U.S." or the Fed is mentioned (the Fed or
+  US data must be the actor: `us_actors` / `us_reference` in `macro_playbook.toml`); `bank of ...` and `central bank` no longer name the
+  `SECTOR:BANKS` leg; a politician demanding rate cuts ("Trump calls for rate cuts, attacks Powell") makes no monetary card and
+  `TRUMP_POLICY` no longer triggers the `mp-*` themes; "Trump suspends tariffs on Mexican imports" is tariff relief instead of an
+  ambiguous both-poles headline.
 - **Retraction detection was too broad.** "Correction" (a market correction), "clarif...", "false" and "fake" retracted any matching
   card. Retraction now needs correction-of-a-report phrasing ("issues a correction", "corrects its report", "Correction: ..."),
   clarification of remarks, "report is false", and so on; "fake news" counts only from an official source.

@@ -27,6 +27,12 @@ default_window_min = 30
 foreign_markers = '''\b(?:ecb|lagarde|bank\s+of\s+england|boe|bailey|bank\s+of\s+japan|boj|ueda|bank\s+of\s+canada|boc|macklem|rba|reserve\s+bank\s+of\s+(?:australia|new\s+zealand)|rbnz|snb|swiss\s+national|pboc|riksbank|norges|eurozone|euro\s+area|euro\s+zone|uk|u\.k\.|britain|british|japan|japanese|canada|canadian|australia|australian|new\s+zealand|germany|german|france|french|italy|italian|china|chinese|india|indian|turkey|brazil|mexico|mexican|russia|south\s+africa|sterling|loonie|aussie|yen|franc)\b'''
 us_markers = '''\b(?:fed|federal\s+reserve|fomc|powell|waller|bowman|williams|u\.s\.|us|usa|united\s+states|american|america|treasury|treasuries|u\.s\.\s+dollar|dxy|greenback|wall\s+street|nfp|bls|white\s+house|trump|s&p|nasdaq|dow)\b'''
 
+# A foreign-central-bank/currency headline gets US legs only when the Fed or US data is the ACTOR. Mentioning the dollar, "U.S." or
+# the Fed as a comparison ("will not follow the Fed", "yen jumps against the U.S. dollar") is not enough.
+us_actors = '''\b(?:fed|federal\s+reserve|fomc|powell|waller|bowman|williams|nfp|bls|(?:u\.s\.|us)\s+(?:cpi|ppi|pce|inflation|jobs|payrolls?|gdp|retail\s+sales|economy|data|treasury|central\s+bank))\b'''
+# "...follow the Fed", "unlike the Fed", "than the Fed": the Fed is a yardstick there, not the actor.
+us_reference = '''(?:follow(?:s|ed|ing)?|unlike|versus|vs\.?|than|ahead\s+of|behind|diverg\w*\s+from|contrast\s+(?:to|with)|mirror\w*|match\w*|track\w*)\s+(?:the\s+)?(?:u\.s\.\s+)?(?:fed|federal\s+reserve|fomc)'''
+
 [themes.monetary_policy]
 us_only = true
 label = "Monetary policy"
@@ -181,32 +187,38 @@ legs = [
 # Triggers: negated forms first.
 # ---------------------------------------------------------------------------------------------
 
+# Phrases whose trigger words are not the market-moving event. Spans matched here are claimed before any trigger runs.
+[[suppress]]
+id = "political-demand-on-rates"
+# A politician DEMANDING a rate move is commentary: only the central bank acting moves expected policy rates.
+pattern = '''\b(?:trump|the\s+president|president\s+trump|white\s+house|bessent|lawmakers?|senators?|congress|democrats|republicans)\s+(?:\w+\s+){0,3}?(?:calls?|urges?|demands?|wants?|presses|pressures?|pushes?|presses|lobbies|says\s+the\s+fed\s+should|wishes)\s+(?:for\s+|on\s+the\s+fed\s+to\s+|the\s+fed\s+to\s+|powell\s+to\s+)?(?:\w+\s+){0,3}?(?:rate\s+cuts?|cuts?|lower\s+(?:interest\s+)?rates|rate\s+hikes?|hikes?|higher\s+(?:interest\s+)?rates)'''
+
 [[triggers]]
 id = "mp-hawkish-negated"
 theme = "monetary_policy"
 pole = "pos"
-categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING", "TRUMP_POLICY"]
+categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING"]
 pattern = '''\b(?:(?:rules?|ruled|ruling)\s+out\s+(?:a\s+|any\s+)?(?:near[-\s]term\s+)?(?:rate\s+)?cuts?|no\s+(?:imminent\s+|near[-\s]term\s+)?(?:rate\s+)?cuts?|not\s+(?:ready|in\s+a\s+hurry)\s+to\s+cut|(?:delays?|pushes?\s+back)\s+(?:rate\s+)?cuts?|(?:does\s+not|doesn't|won't|will\s+not)\s+(?:rule\s+out\s+)?(?:a\s+)?(?:rate\s+)?hikes?\s+off)\b'''
 
 [[triggers]]
 id = "mp-dovish-negated"
 theme = "monetary_policy"
 pole = "neg"
-categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING", "TRUMP_POLICY"]
+categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING"]
 pattern = '''\b(?:(?:rules?|ruled|ruling)\s+out\s+(?:a\s+|any\s+|further\s+)?(?:rate\s+)?hikes?|no\s+(?:more\s+|further\s+)?(?:rate\s+)?hikes?|(?:ends?|halts?|stops?)\s+(?:its\s+)?(?:rate\s+)?hik(?:es|ing\s+cycle))\b'''
 
 [[triggers]]
 id = "mp-hawkish"
 theme = "monetary_policy"
 pole = "pos"
-categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING", "TRUMP_POLICY"]
+categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING"]
 pattern = '''\b(?:rate\s+hikes?|hikes?\s+(?:interest\s+)?rates?|raises?\s+(?:interest\s+)?rates?|hawkish|higher\s+for\s+longer|(?:more|further)\s+(?:rate\s+)?(?:hikes?|tightening)|signals?\s+(?:further\s+)?tightening|inflation\s+(?:re-?accelerat\w+|is\s+sticky|remains\s+sticky|stickier|persistent))\b'''
 
 [[triggers]]
 id = "mp-dovish"
 theme = "monetary_policy"
 pole = "neg"
-categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING", "TRUMP_POLICY"]
+categories = ["FED_SPEAK", "MACRO_DATA", "CENTRAL_BANKS", "BREAKING"]
 pattern = '''\b(?:rate\s+cuts?|cuts?\s+(?:interest\s+)?rates?|lowers?\s+(?:interest\s+)?rates?|dovish|(?:opens?|open)\s+the\s+door\s+to\s+(?:a\s+)?(?:rate\s+)?cuts?|signals?\s+(?:easing|cuts?)|quantitative\s+easing|(?:restarts?|resumes?)\s+(?:asset\s+purchases|bond\s+buying)|pauses?\s+(?:rate\s+)?hikes?)\b'''
 
 [[triggers]]
@@ -270,7 +282,7 @@ id = "trade-relief"
 theme = "trade_policy"
 pole = "neg"
 categories = ["TRUMP_POLICY", "MACRO_DATA", "BREAKING"]
-pattern = '''\b(?:tariffs?\s+(?:cut|removed|lifted|paused|delayed|exemptions?|relief|rollback|truce)|(?:pauses?|delays?|suspends?|cancels?|scraps?|rolls?\s+back|lifts?|exempts?)\s+(?:\w+\s+){0,2}?tariffs?|trade\s+(?:deal|truce|agreement)\s+(?:reached|signed|struck|agreed))'''
+pattern = '''\b(?:tariffs?\s+(?:cut|removed|lifted|paused|delayed|exemptions?|relief|rollback|truce)|(?:pauses?|paused|delays?|delayed|suspends?|suspended|postpones?|postponed|cancels?|cancell?ed|scraps?|scrapped|waives?|waived|rolls?\s+back|rolled\s+back|lifts?|lifted|exempts?|exempted)\s+(?:\w+\s+){0,2}?tariffs?(?:\s+(?:on|of|against)\b)?|trade\s+(?:deal|truce|agreement)\s+(?:reached|signed|struck|agreed))'''
 
 [[triggers]]
 id = "trade-escalate"
@@ -329,7 +341,7 @@ pattern = '''\b(?:(?:chip|semiconductor)\s+(?:export\s+)?(?:ban|curbs?|controls?
 [[sectors]]
 name = "BANKS"
 etf = "XLF"
-pattern = '''\b(?:banks?|banking|lenders?|jpmorgan|goldman\s+sachs|morgan\s+stanley|citigroup|wells\s+fargo|bank\s+of\s+america)\b'''
+pattern = '''\b(?:(?<!central\s)(?<!world\s)banks?(?!\s+of\b)|banking|lenders?|jpmorgan|goldman\s+sachs|morgan\s+stanley|citigroup|wells\s+fargo|bank\s+of\s+america)\b'''
 
 [[sectors]]
 name = "ENERGY"

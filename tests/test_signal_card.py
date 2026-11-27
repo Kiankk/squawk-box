@@ -579,3 +579,31 @@ def test_market_correction_headline_does_not_invalidate_a_card():
     assert eng.process_headline("S&P 500 slide into correction territory as Treasury yields rise", "x", "Reuters", 0.95,
                                 now_ms=T0 + 60_000) == []
     assert a.status == "active"
+
+
+# ─── playbook precision: foreign actors, banks, Trump on rates, tariff relief ───
+
+def test_foreign_central_bank_headlines_get_no_us_legs_when_the_us_is_only_a_yardstick():
+    for title in ("Bank of Japan raises rates; yen jumps against U.S. dollar",
+                  "ECB hikes interest rates, says it will not follow the Fed"):
+        card = sc.rules_card(hl(title, category="CENTRAL_BANKS"), CFG)
+        assert card is None, (title, card and legs(card))
+    sectors = sc.get_playbook().named_sectors("Bank of Japan raises rates; the central bank says Reserve Bank of Australia may follow")
+    assert not any(s.name == "BANKS" for s in sectors)
+    assert any(s.name == "BANKS" for s in sc.get_playbook().named_sectors("Bank of America and JPMorgan shares fall as banks slump"))
+    # the Fed as the actor still counts, even with a foreign bank in the headline
+    card = sc.rules_card(hl("Fed signals further tightening while ECB holds", category="CENTRAL_BANKS"), CFG)
+    assert card is not None and legs(card)["DXY"] == "UP"
+
+
+def test_trump_demanding_rate_cuts_is_not_a_policy_action():
+    assert sc.rules_card(hl("Trump calls for rate cuts, attacks Powell", category="TRUMP_POLICY"), CFG) is None
+    assert sc.rules_card(hl("Powell signals rate cuts are coming", category="FED_SPEAK"), CFG) is not None
+
+
+def test_tariff_suspension_is_relief_not_ambiguity():
+    card = sc.rules_card(hl("Trump suspends tariffs on Mexican imports", category="TRUMP_POLICY"), CFG)
+    assert card is not None and card.playbook["pole"] == "neg" and card.playbook["theme"] == "trade_policy"
+    assert legs(card)["ES"] == "UP" and legs(card)["DXY"] == "DOWN"
+    escalate = sc.rules_card(hl("Trump imposes tariffs on Mexican imports", category="TRUMP_POLICY"), CFG)
+    assert escalate is not None and escalate.playbook["pole"] == "pos"

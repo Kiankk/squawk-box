@@ -192,8 +192,10 @@ All of these are heuristics; confidence is not a measured hit rate.
 
 **Precision guards** (found by running the rules path against live feeds): a trigger preceded within a few words by a negator
 ("not", "won't", "without") is skipped, so "agreeing not to use nuclear weapons" is not an escalation; the themes whose legs
-are US assets (`us_only`: monetary policy, inflation, growth data) refuse a headline about a non-US economy that does not also
-name the US (ECB, BoE, "Canadian dollar", ...); a rules card needs a source with reliability >= `SQUAWK_CARD_RULES_MIN_RELIABILITY`
+are US assets (`us_only`: monetary policy, inflation, growth data) refuse a headline about a non-US economy unless the Fed or US data is
+the actor (`us_actors`): "yen jumps against the U.S. dollar" or "ECB will not follow the Fed" do not count; a politician demanding a rate move
+("Trump calls for rate cuts") is suppressed (`[[suppress]]`), `TRUMP_POLICY` alone never selects a monetary theme, central banks are not the
+`SECTOR:BANKS`, and a relief verb before "tariffs on" ("suspends tariffs on Mexican imports") makes a relief card rather than an ambiguous one; a rules card needs a source with reliability >= `SQUAWK_CARD_RULES_MIN_RELIABILITY`
 or two confirmations; and a card that says the same thing (same direction on the same assets, same names in the headline) as an
 active card within the conflict window is counted as a confirmation of that card (`confirmations`, `confirmation_sources`,
 `extra.merged`) instead of a second card.

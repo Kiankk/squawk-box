@@ -230,7 +230,9 @@ class Playbook:
             self.triggers.append(Trigger(t["id"], t["theme"], t["pole"], tuple(t.get("categories") or ()),
                                          re.compile(t["pattern"], re.I)))
         self.foreign_rx = re.compile(data["foreign_markers"], re.I) if data.get("foreign_markers") else None
-        self.us_rx = re.compile(data["us_markers"], re.I) if data.get("us_markers") else None
+        self.us_rx = re.compile(data.get("us_actors") or data.get("us_markers"), re.I) if (data.get("us_actors") or data.get("us_markers")) else None
+        self.us_ref_rx = re.compile(data["us_reference"], re.I) if data.get("us_reference") else None
+        self.suppress = [re.compile(x["pattern"], re.I) for x in data.get("suppress") or []]
         self.sectors = [SectorRule(s["name"], s["etf"], re.compile(s["pattern"], re.I))
                         for s in data.get("sectors") or []]
 
@@ -252,10 +254,10 @@ class Playbook:
         already claimed by an earlier trigger is ignored (so "no rate cut" is not also a dovish "rate cut").
         """
         cats = set(categories)
-        claimed: List[Tuple[int, int]] = []
         out: Dict[str, dict] = {}
         text = text or ""
-        non_us = bool(self.foreign_rx and self.foreign_rx.search(text) and not (self.us_rx and self.us_rx.search(text)))
+        claimed: List[Tuple[int, int]] = [m.span() for rx in self.suppress for m in rx.finditer(text)]   # not market-moving as phrased
+        non_us = bool(self.foreign_rx and self.foreign_rx.search(text) and not self._us_is_actor(text))
         for trig in self.triggers:
             if trig.categories and not (cats & set(trig.categories)):
                 continue
@@ -275,6 +277,14 @@ class Playbook:
                 slot["poles"].add(trig.pole)
                 slot["triggers"].append(trig.id)
         return out
+
+    def _us_is_actor(self, text: str) -> bool:
+        """The Fed or US data is what the headline is about, not a comparison ("will not follow the Fed", "against the U.S. dollar")."""
+        if not self.us_rx:
+            return False
+        if self.us_ref_rx:
+            text = self.us_ref_rx.sub(" ", text)
+        return bool(self.us_rx.search(text))
 
     def named_sectors(self, text: str) -> List[SectorRule]:
         return [s for s in self.sectors if s.rx.search(text or "")]
