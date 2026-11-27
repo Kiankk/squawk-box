@@ -6,6 +6,7 @@ The paid, key-authenticated API under /api/v1 (see docs/SUBSCRIBER_API.md):
     GET    /api/v1/cards      polling with a `since` cursor (the card event sequence number)
     GET    /api/v1/stream     Server-Sent Events, replay from Last-Event-ID, then live
     GET/PUT/DELETE /api/v1/webhook   the subscriber's own webhook URL and filters
+    GET/PUT /api/v1/watchlist        the subscriber's watchlist terms (tickers, companies, themes)
 
 Authentication is `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every KeyStore call from async code goes through
 `asyncio.to_thread`: the store uses blocking sqlite3 on the same file as the aiosqlite connection, and a blocking write on the event
@@ -105,6 +106,7 @@ class ApiState:
         self.streams: Dict[str, int] = {}
         self.db_getter: Optional[Callable[[], Awaitable]] = None
         self.webhooks = None
+        self.on_watchlist_change: Optional[Callable[[], Awaitable]] = None     # server: refresh the headline matcher
 
     @property
     def store(self) -> subs.KeyStore:
@@ -352,3 +354,34 @@ async def put_webhook(request: Request, sub: subs.Subscriber = Depends(authed)):
 async def delete_webhook(sub: subs.Subscriber = Depends(authed)):
     await asyncio.to_thread(state.store.clear_webhook, sub.key_id)
     return {"url": None}
+
+
+@router.get("/watchlist")
+async def get_watchlist(sub: subs.Subscriber = Depends(authed)):
+    return {"terms": sub.filters.get("watchlist", [])}
+
+
+@router.put("/watchlist")
+async def put_watchlist(request: Request, sub: subs.Subscriber = Depends(authed)):
+    """
+    Replace your watchlist: {"terms": ["AAPL", "$NVDA", "Federal Reserve", "AI chips"]}. Upper-case tickers match `$AAPL`,
+    `(AAPL)`, `NASDAQ: AAPL` or a bare AAPL (3+ letters); anything else matches as whole words in the headline. Headlines that
+    match get raised priority and a card even when no market category applies, and the terms filter your webhook.
+    """
+    raw = await request.body()
+    if len(raw) > 65_536:
+        raise HTTPException(status_code=413, detail="Body too large")
+    try:
+        body = json.loads(raw or b"{}")
+        if not isinstance(body, dict) or not isinstance(body.get("terms", []), list):
+            raise ValueError('body must be {"terms": [...]}')
+        terms = subs.clean_filters({"watchlist": body.get("terms")}).get("watchlist", [])
+    except (ValueError, TypeError) as e:
+        raise HTTPException(status_code=422, detail=str(e) or "invalid body")
+    filters = {k: v for k, v in sub.filters.items() if k != "watchlist"}
+    if terms:
+        filters["watchlist"] = terms
+    await asyncio.to_thread(state.store.set_filters, sub.key_id, filters)
+    if state.on_watchlist_change is not None:
+        await state.on_watchlist_change()
+    return {"terms": terms}

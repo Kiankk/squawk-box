@@ -29,9 +29,11 @@ from ingestion import (
 )
 import econ_calendar
 import latency
+import filings
 import signal_card
 import subscriber_api
 import track_record
+import watchlist as watchlist_mod
 import polling
 import surprise
 from filters import analyze_headline_ex
@@ -277,6 +279,42 @@ async def get_track_record(include_invalidated: bool = True, since_ms: Optional[
     assets are excluded and counted under `coverage`. See track_record.py for the method.
     """
     return JSONResponse(await track_recorder.report(include_invalidated=include_invalidated, since_ms=since_ms))
+
+
+@app.get("/api/watchlist")
+async def get_watchlist():
+    """The operator watchlist (tickers, companies, themes), plus how many subscriber terms are merged into the matcher."""
+    return JSONResponse({**watchlist_mod.current.to_dict(), "subscriber_terms": len(watchlist_mod.current._extra_terms),
+                         "file": watchlist_mod.default_path()})
+
+
+@app.put("/api/watchlist", dependencies=[Depends(require_write_access)])
+async def put_watchlist(request: Request):
+    """Replace the watchlist: {"tickers": [...], "companies": [{"name", "ticker", "aliases"}], "themes": [{"name", "keywords"}]}."""
+    raw = await request.body()
+    if len(raw) > 262_144:
+        raise HTTPException(status_code=413, detail="Body too large")
+    try:
+        wl = watchlist_mod.Watchlist.from_dict(json.loads(raw or b"{}"))
+    except (ValueError, TypeError, KeyError) as e:
+        raise HTTPException(status_code=422, detail=str(e) or "invalid watchlist")
+    path = wl.save()
+    watchlist_mod.set_current(wl)
+    return JSONResponse({**wl.to_dict(), "file": path})
+
+
+async def _refresh_subscriber_watchlists() -> None:
+    terms = await asyncio.to_thread(subscriber_api.state.store.watchlist_terms)
+    watchlist_mod.current.set_extra_terms(terms)
+
+
+@app.get("/api/filings/status")
+async def filings_status():
+    """SEC 8-K intelligence: whether it is on and how the CIK -> ticker map is doing."""
+    tm = filings.get_ticker_map()
+    return JSONResponse({"enabled": filings.filings_enabled(), "ticker_map": {
+        "companies": len(tm), "source": tm.source, "loaded_at": tm.loaded_at, "last_error": tm.last_error,
+        "cache": tm.cache_path}})
 
 
 @app.get("/api/health")
@@ -874,6 +912,16 @@ async def _startup():
         logger.info("Economic calendar: disabled (SQUAWK_CALENDAR=0)")
     card_service.add_listener(_card_listener)
     subscriber_api.state.db_getter = lambda: get_db()
+    watchlist_mod.set_current(watchlist_mod.Watchlist.load())
+    subscriber_api.state.on_watchlist_change = _refresh_subscriber_watchlists
+    try:
+        await _refresh_subscriber_watchlists()
+    except Exception as e:
+        logger.warning(f"Subscriber watchlists not loaded: {e}")
+    if filings.filings_enabled():
+        _spawn(filings.get_ticker_map().run(), 'sec_ticker_map')                 # CIK -> ticker for 8-K headlines
+    logger.info(f"✓ Watchlist: {len(watchlist_mod.current.tickers)} tickers, {len(watchlist_mod.current.companies)} companies, "
+                f"{len(watchlist_mod.current.themes)} themes, {len(watchlist_mod.current._extra_terms)} subscriber terms")
     card_service.add_listener(subscriber_api.state.hub.on_card_event)       # SSE streams
     try:
         from webhooks import WebhookDispatcher

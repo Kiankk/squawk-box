@@ -85,6 +85,7 @@ flowchart LR
 | `card_service.py` | Decides when cards are produced, persists `cards` / `card_events`, fans events out to the WebSocket, alerts and other listeners. |
 | `track_record.py` | Prices every card leg at +1/+5/+15/+60 min from free 1-minute bars (no lookahead, unpriced assets excluded) and aggregates hit rate, mean and median return with sample sizes. |
 | `subscribers.py`, `subscriber_api.py`, `webhooks.py` | Paid API: hashed keys, plans and entitlements, rate limits, `/api/v1` polling and SSE, signed webhooks. |
+| `filings.py`, `watchlist.py` | SEC 8-K item classification and CIK -> ticker map; operator and subscriber watchlists that boost priority and make entity cards. |
 | `rules_signal.py` | Deterministic signal from the filter output. Pure function: same input, same output. Used as the live fallback and as the default backtest signal. |
 | `signal_manager.py` | The risk brain. Twelve sequential gates, position sizing by confidence tier, SL/TP derivation, daily counters persisted per UTC day. Accepts an injectable clock so the backtester runs the identical code on simulated time. |
 | `executor.py` | `PaperExecutor` (simulated) and `BinanceExecutor` (ccxt). Shared pure helpers `compute_sl_tp` and `ratchet_trailing_stop`. |
@@ -274,6 +275,35 @@ card_service event {seq, type, card}
   holds an open write transaction while a request authenticates.
 * The dashboard endpoints and their `SQUAWK_API_KEY` / CSRF rules are unchanged; `/api/v1` has its own authentication and uses an
   `Authorization` header that a browser never attaches by itself.
+
+## Watchlists and SEC 8-K intelligence
+
+**Watchlist** (`watchlist.py`). Tickers, companies (name, ticker, aliases) and themes (keywords), from a JSON file
+(`SQUAWK_WATCHLIST_FILE`, rewritten by `PUT /api/watchlist`) merged with the terms subscribers set on their own keys
+(`PUT /api/v1/watchlist`, which are also their webhook filter). A matching headline is flagged (`watchlist_hits`), its priority
+is raised to 3 so it reaches the signal stage even when no filter category matched it (noise such as "5 stocks to buy: ..." never
+matches), and it gets a card for the matched tickers in the fast path, before any LLM: direction from the headline's own tone, or
+`WATCH` when it has none. A theme-only match raises priority but names no asset, so it makes no card. Ticker matching is conservative:
+`$AAPL`, `(AAPL)`, `NASDAQ: AAPL`, or a bare upper-case `AAPL` of three or more letters; `F` or `T` need a `$`, parentheses or an
+exchange prefix. The LLM path does not replace a card that already exists for the headline.
+
+**8-K classification** (`filings.py`, `squawkbox/data/form8k_items.toml`). The EDGAR "current events" Atom feed
+(`sec_edgar_8k`) gives, per filing, `8-K - COMPANY (CIK) (Filer)` and a summary that lists `Item 3.01: ...` lines (the parser keeps
+the summary; verified against the live feed). Each item code has a label, a severity (0 administrative to 3 serious), a lean and a
+heuristic confidence. Severity and lean come from the most serious item (an adverse one wins a tie). Only items that are adverse on
+their face (1.03 bankruptcy, 2.04 accelerated obligation, 2.06 impairment, 3.01 delisting notice, 4.02 restatement) get `DOWN`;
+2.02 results, 5.02 officer changes, 1.01 agreements and the rest are `WATCH` ("affected, direction unknown"), because the feed carries
+the item codes and never the text, so an Item 2.02 can be a beat or a miss. The data file says this per item and is a rule of thumb.
+
+**Ticker resolution.** `TickerMap` reads the SEC's `https://www.sec.gov/files/company_tickers.json` (verified reachable without a key,
+about 8,000 companies), caches it next to the database and downloads it again after `SQUAWK_TICKER_CACHE_HOURS`; a failed refresh keeps
+the cache. The request carries the `SquawkBox/2.0 (<SQUAWK_CONTACT>)` User-Agent the SEC's fair-access policy requires, so set your own
+contact. Where a CIK has several tickers the first (primary class) wins. An unresolved CIK gives a headline with no ticker and no card.
+
+**Cards.** An 8-K card needs a ticker, is never made for an amendment (8-K/A), and for a ticker that is not watchlisted needs item severity
+>= `SQUAWK_FILINGS_MIN_SEVERITY` (default 3: the feed is mostly routine paperwork from thousands of companies). The headline becomes
+`SEC 8-K COMPANY (TICKER): Item 3.01 ...`, `category=SEC_FILING`, priority raised by severity. Ticker legs are priced through Yahoo for the
+track record; `WATCH` legs are not tracked.
 
 ## Fast path and slow path
 

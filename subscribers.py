@@ -278,6 +278,18 @@ class KeyStore:
                 "SELECT * FROM api_keys WHERE revoked_ms IS NULL AND webhook_url IS NOT NULL AND webhook_url != ''").fetchall()
         return [s for s in (self._from_row(r) for r in rows) if s.webhooks_allowed]
 
+    def watchlist_terms(self) -> List[str]:
+        """Every active subscriber's watchlist terms: they extend what the headline matcher looks for."""
+        with self._lock:
+            rows = self._conn.execute("SELECT filters FROM api_keys WHERE revoked_ms IS NULL AND filters IS NOT NULL").fetchall()
+        terms: List[str] = []
+        for r in rows:
+            try:
+                terms += json.loads(r["filters"]).get("watchlist", [])
+            except (ValueError, AttributeError):
+                continue
+        return terms
+
     def log_delivery(self, key_id: str, event_seq: int, attempts: int, ok: bool, status: Optional[int], error: str = "") -> None:
         with self._lock:
             self._conn.execute(

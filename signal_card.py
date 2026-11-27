@@ -69,6 +69,7 @@ class CardConfig:
     enabled: bool = True
     min_confidence: float = 0.60          # LLM cards below this are dropped
     rules_min_reliability: float = 0.60   # a rules card needs a source this reliable, or two confirmations
+    filings_min_severity: int = 3         # an 8-K for a ticker NOT on a watchlist needs this severity to make a card
     invalidation_window_min: float = 30.0
     conflict_window_min: float = 60.0
 
@@ -78,6 +79,7 @@ class CardConfig:
             enabled=os.getenv("SQUAWK_CARDS", "1").strip().lower() not in ("0", "false", "no", "off"),
             min_confidence=max(0.0, min(1.0, _env_float("SQUAWK_CARD_MIN_CONFIDENCE", 0.60))),
             rules_min_reliability=max(0.0, min(1.0, _env_float("SQUAWK_CARD_RULES_MIN_RELIABILITY", 0.60))),
+            filings_min_severity=int(max(1, min(3, _env_float("SQUAWK_FILINGS_MIN_SEVERITY", 3)))),
             invalidation_window_min=max(1.0, _env_float("SQUAWK_CARD_INVALIDATION_WINDOW_MIN", 30.0)),
             conflict_window_min=max(1.0, _env_float("SQUAWK_CARD_CONFLICT_WINDOW_MIN", 60.0)),
         )
@@ -106,7 +108,7 @@ _NAME_ALIASES = {
     "US2Y": "US2Y", "US10Y": "US10Y", "ES": "ES", "NQ": "NQ", "SPY": "SPY", "GOLD": "GOLD", "OIL": "OIL",
     "BTC": "BTC", "ETH": "ETH",
 }
-_TICKER_RX = re.compile(r"^[A-Z]{1,5}(?:\.[A-Z])?$")
+_TICKER_RX = re.compile(r"^[A-Z]{1,5}(?:[.-][A-Z])?$")
 _VS_USD = re.compile(r"^([A-Z]{3}) VS USD$")
 _CCY_YIELD = re.compile(r"^([A-Z]{3}) (2|10)Y YIELD$")
 
@@ -555,6 +557,73 @@ def llm_card(h, signal, cfg: Optional[CardConfig] = None, playbook: Optional[Pla
         signal_source="llm", **fields)
 
 
+def entity_card(h, cfg: Optional[CardConfig] = None, playbook: Optional[Playbook] = None,
+                created_ms: Optional[float] = None) -> Optional[SignalCard]:
+    """
+    Card for a company: an SEC 8-K (`h.filing`, severity and direction from form8k_items.toml) and/or a watchlist match
+    (`h.watchlist_hits`). Needs a resolved ticker: without one there is no asset to name, so no card.
+
+    8-K rules: an amendment (8-K/A) never makes a card; an item that is adverse on its face (bankruptcy, restatement, delisting
+    notice, accelerated obligation, impairment) gives DOWN, anything else WATCH (affected, direction unknown). A filing for a
+    ticker that is not on a watchlist needs severity >= SQUAWK_FILINGS_MIN_SEVERITY (default 3), because the feed is mostly
+    routine paperwork from thousands of companies. Watchlist-only matches take their direction from the headline's tone.
+    """
+    cfg = cfg or CardConfig.from_env()
+    playbook = playbook or get_playbook()
+    title = getattr(h, "title", "") or ""
+    if has_retraction_marker(title):
+        return None
+    hits = list(getattr(h, "watchlist_hits", None) or [])
+    filing = getattr(h, "filing", None)
+    watched = {x["ticker"] for x in hits if x.get("ticker")}
+    fields = _headline_fields(h, created_ms)
+    window = cfg.invalidation_window_min
+    if filing:
+        ticker = filing.get("ticker")
+        if not ticker or filing.get("amendment") or filing.get("severity", 0) < 1:
+            return None
+        if ticker not in watched and filing["severity"] < cfg.filings_min_severity:
+            return None
+        import filings
+        table = filings.item_table()
+        rule = table.rules.get(filing.get("deciding") or "")
+        adverse = filing["lean"] == "adverse"
+        leg = make_leg(f"TICKER:{ticker}", "DOWN" if adverse else "WATCH", "core" if adverse else "model")
+        if leg is None:
+            return None
+        also = [i for i in filing["items"] if i["code"] != filing.get("deciding") and i["severity"] > 0]
+        thesis = f"{filing['form']} Item {filing['deciding']}: {rule.label if rule else ''}. {rule.why if rule else ''}"
+        if also:
+            thesis += " Also filed: " + ", ".join(f"Item {i['code']}" for i in also[:4]) + "."
+        confidence = rule.confidence if rule else 0.4
+        inv = ("An amended filing (8-K/A) or a statement from the company correcting the item, or the news being old "
+               "(filed earlier and only now listed), within {window} min.")
+        return SignalCard(
+            id=_card_id("filing", fields["headline_id"] or title), category="SEC_FILING", origin="filing", assets=[leg],
+            thesis=_one_line(thesis, 420), horizon=rule.horizon if rule else "intraday", confidence=round(confidence, 4),
+            invalidation=_invalidation(inv, window, fields["created_ms"]), signal_source="sec_edgar",
+            extra={"filing": {k: filing[k] for k in ("form", "company", "cik", "items", "severity", "lean", "deciding")},
+                   "watchlist_hits": hits}, **fields)
+    tickers = [t for t in dict.fromkeys(x["ticker"] for x in hits if x.get("ticker"))]
+    if not tickers:
+        return None                                     # a theme-only match raised priority but names no asset
+    legs = entity_legs(title, tickers, playbook)
+    legs = [l for l in legs if l["asset"].startswith("TICKER:")]
+    if not legs:
+        return None
+    names = ", ".join(dict.fromkeys(x["name"] for x in hits))
+    tone = {"UP": "positive", "DOWN": "negative", "WATCH": "neutral or unclear"}[legs[0]["direction"]]
+    conf = rules_confidence_card(0.45, fields["confirmations"], fields["source_reliability"])
+    return SignalCard(
+        id=_card_id("watchlist", fields["headline_id"] or title), category=getattr(h, "category", "") or "BREAKING",
+        origin="watchlist", assets=legs, thesis=_one_line(f"On your watchlist ({names}). The headline's own tone is {tone}; "
+                                                         "no model or playbook judgement of the company-specific impact.", 420),
+        horizon="intraday", confidence=conf,
+        invalidation=_invalidation("A denial or correction from the company or a contradicting headline within {window} min.",
+                                   window, fields["created_ms"]),
+        signal_source="watchlist", extra={"watchlist_hits": hits}, **fields)
+
+
 # Release magnitude -> card confidence. Heuristic, not calibrated: the track record is the check.
 _RELEASE_CONFIDENCE = {"SMALL": 0.55, "MEDIUM": 0.70, "LARGE": 0.82}
 
@@ -683,7 +752,7 @@ class CardEngine:
         if card.origin == "data_release":
             return None                                # releases are deduplicated by figure (surprise.ReleaseDeduper)
         window = self.cfg.conflict_window_min * 60_000.0
-        mine = {l["asset"]: l["direction"] for l in card.assets if l["direction"] in _FLIP}
+        mine = {l["asset"]: l["direction"] for l in card.assets}        # WATCH legs count: same company, same story
         if not mine:
             return None
         for other in self._cards.values():
@@ -691,7 +760,7 @@ class CardEngine:
                 continue
             if abs(card.created_ms - other.created_ms) > window:
                 continue
-            theirs = {l["asset"]: l["direction"] for l in other.assets if l["direction"] in _FLIP}
+            theirs = {l["asset"]: l["direction"] for l in other.assets}
             shared = set(mine) & set(theirs)
             if not shared or any(mine[a] != theirs[a] for a in shared):
                 continue

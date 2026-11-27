@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Watchlists and SEC 8-K intelligence.** A watchlist of tickers, companies and themes (JSON file plus `GET/PUT /api/watchlist`, and
+  per-subscriber terms via `PUT /api/v1/watchlist`) raises the priority of matching headlines, lets uncategorised ones through (never
+  noise) and produces a card for the matched tickers. The EDGAR 8-K feed is now classified by item code (`form8k_items.toml`: 1.01,
+  1.03, 2.02, 3.01, 4.02, 5.02, 8.01 and the rest, each with a severity and a lean; only items adverse on their face get a
+  direction) and each filing is resolved to a ticker through the SEC's `company_tickers.json` (checked live, no key, cached, SEC
+  User-Agent policy honoured), giving an asset-specific card such as `8-K COMPANY (TICKER): Item 3.01 ...`. The feed shape was
+  verified by fetching it. Settings: `SQUAWK_WATCHLIST_FILE`, `SQUAWK_FILINGS`, `SQUAWK_FILINGS_MIN_SEVERITY`, `SQUAWK_TICKER_CACHE_HOURS`.
+
 - **Subscriber API.** Multi-key access for selling the cards. `squawkbox keys create|list|revoke|webhook|plans` manages keys
   stored as `sha256` hashes (plaintext shown once, never logged, constant-time compare) with a plan (`basic`, `pro`, `internal`),
   a per-key rate limit and category / asset entitlements. `GET /api/v1/cards` polls with a `since` cursor,

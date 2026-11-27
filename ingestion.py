@@ -23,6 +23,7 @@ from typing import Callable, Dict, List, Optional
 import aiohttp
 import feedparser
 
+import filters
 import latency
 import polling
 from dedup import Deduper
@@ -71,6 +72,9 @@ class Headline:
     fast_lane: bool = False             # high-reliability source: alerted before the LLM runs
     signal: Optional[dict] = None       # LLM / rules signal, attached later as an update to this headline id
     releases: List[dict] = field(default_factory=list)   # DATA_RELEASE signals parsed from the title (surprise.py)
+    # ─── Filings and watchlists ───
+    filing: Optional[dict] = None       # SEC 8-K classification (filings.Filing.to_dict()): items, severity, lean, ticker
+    watchlist_hits: List[dict] = field(default_factory=list)   # watchlist.Hit dicts the headline matched
 
     def __post_init__(self):
         if not self.combined_reliability:
@@ -252,6 +256,7 @@ class FeedItem:
     link: str
     published: Optional[datetime]   # timezone-aware UTC, or None
     guid: str = ""
+    summary: str = ""               # the entry's summary (the SEC feed lists the 8-K item codes here)
 
 
 @dataclass
@@ -299,6 +304,7 @@ def parse_feed(body: bytes) -> "tuple[List[FeedItem], bool]":
             link=getattr(entry, "link", "") or "",
             published=pub,
             guid=getattr(entry, "id", "") or "",
+            summary=getattr(entry, "summary", "") or "",
         ))
     # feedparser sets `version` only when it recognised an RSS/Atom document
     failed = (not items) and not getattr(parsed, "version", "")
@@ -368,28 +374,45 @@ def _analyze(analyze_fn: Callable, text: str, group: str):
 
 
 def build_headline(src: Source, title: str, link: str, published: Optional[datetime],
-                   analyze_fn: Callable, first_seen_ms: Optional[float] = None) -> Optional[Headline]:
+                   analyze_fn: Callable, first_seen_ms: Optional[float] = None, summary: str = "") -> Optional[Headline]:
     """Run the filter for one item. Returns None when the item is filtered out."""
     t_ingested = latency.now_ms()
     category, sentiment, priority, impact = _analyze(analyze_fn, title, src.group)
     t_classified = latency.now_ms()
 
-    if src.force_category and src.category_hint:
-        category = src.category_hint
-        if src.passthrough_priority is not None:
+    filing = None
+    if src.filings:
+        import filings
+        if filings.filings_enabled():
+            filing = filings.enrich(title, summary)
+            if filing is not None:
+                title = filings.headline_title(filing)
+                category = "SEC_FILING"
+                priority = max(priority, src.passthrough_priority or 0, min(3, filing.severity) if filing.severity >= 2 else 0)
+                impact = max(impact, 30 + 15 * filing.severity)
+
+    if filing is None:
+        if src.force_category and src.category_hint:
+            category = src.category_hint
+            if src.passthrough_priority is not None:
+                priority = src.passthrough_priority
+        elif category:
+            if src.passthrough_priority is not None:
+                priority = max(priority, src.passthrough_priority)
+        elif src.passthrough_priority is not None:
+            category = src.category_hint or "BREAKING"
             priority = src.passthrough_priority
-    elif category:
-        if src.passthrough_priority is not None:
-            priority = max(priority, src.passthrough_priority)
-    elif src.passthrough_priority is not None:
-        category = src.category_hint or "BREAKING"
-        priority = src.passthrough_priority
-    else:
-        return None
+        else:
+            # Not a market category: a watchlist name still earns a place (never for noise).
+            import watchlist
+            if watchlist.current and not filters.is_noise(title) and watchlist.current.match(title):
+                category, priority = "BREAKING", max(priority, watchlist.WATCHLIST_PRIORITY)
+            else:
+                return None
 
     first_seen = first_seen_ms if first_seen_ms else t_ingested
     published_ms = published.timestamp() * 1000.0 if published else None
-    return Headline(
+    headline = Headline(
         id=_make_id(f"{src.id}|{link or title}"),
         timestamp=datetime.now().strftime("%H:%M:%S"),
         source=src.group,
@@ -407,7 +430,12 @@ def build_headline(src: Source, title: str, link: str, published: Optional[datet
         detect_lag_ms=latency.compute_detect_lag(published_ms, first_seen),
         stamps={"ingested": t_ingested, "classified": t_classified},
         fast_lane=polling.is_fast_lane(src.reliability),
+        ticker=filing.ticker if filing else None,
+        filing=filing.to_dict() if filing else None,
     )
+    import watchlist
+    watchlist.apply(headline)
+    return headline
 
 
 async def process_items(src: Source, items: List[FeedItem], analyze_fn: Callable,
@@ -441,7 +469,7 @@ async def process_items(src: Source, items: List[FeedItem], analyze_fn: Callable
         for w in polling.burst_plan.mark_item(src.id, title):
             logger.info(f"[{src.id}] release seen for '{w.label}' - ending burst polling")
 
-        headline = build_headline(src, title, item.link, item.published, analyze_fn, fetched_ms)
+        headline = build_headline(src, title, item.link, item.published, analyze_fn, fetched_ms, item.summary)
         if headline is None:
             continue
         # A first poll replays whatever the feed already holds; items without a trustworthy lag there are

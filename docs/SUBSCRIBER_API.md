@@ -141,6 +141,17 @@ PUT /api/v1/webhook
   for 200 events to queue, the oldest are dropped. Use polling with your cursor to fill any gap.
 * **Plans.** Plans without webhooks (`basic`) cannot configure one (403) and are never delivered to.
 
+## `GET` / `PUT /api/v1/watchlist`
+
+```
+PUT /api/v1/watchlist     {"terms": ["AAPL", "$NVDA", "Federal Reserve", "AI chips"]}      -> {"terms": [...]}
+```
+
+Your terms are used twice: they are your watchlist **filter** for webhooks, polling and streams when you pass `watchlist=`, and they
+are merged into the server's headline matcher, so a headline that mentions one gets raised priority and a card (direction from the
+headline's tone, or `WATCH`) even when no market category matched it. Upper-case tickers match `$AAPL`, `(AAPL)`, `NASDAQ: AAPL` or a bare
+`AAPL` of three or more letters; anything else matches as whole words, case-insensitively. Up to 200 terms of 60 characters.
+
 ## The card
 
 | Field | Meaning |
@@ -155,4 +166,4 @@ PUT /api/v1/webhook
 | `invalidation` | `{text, window_min, expires_ms}`: what would make the call wrong, and until when a retraction invalidates it |
 | `conflicts[]`, `challenges[]` | Recent opposing cards on the same asset; weaker-source contradictions |
 | `status`, `invalidated_at`, `invalidated_by` | `active` or `invalidated`, with the headline that retracted or contradicted it |
-| `playbook`, `extra` | Rules cards: the theme and trigger ids. Release cards: the parsed release. |
+| `playbook`, `extra` | Rules cards: the theme and trigger ids. Release cards: the parsed release. Filing cards: the 8-K items, severity and lean. Watchlist and filing cards: `watchlist_hits`. |

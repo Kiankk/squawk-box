@@ -1,0 +1,228 @@
+# Form 8-K item codes: what each one is, how serious it usually is, and which way it usually leans for the filer's stock.
+#
+# These are the Form 8-K item numbers defined by the SEC; the severity and direction columns are a maintainers' rule of
+# thumb, not an estimate from data, and an item says nothing about the size of the news (an Item 2.02 can be a beat or a
+# miss, an Item 5.02 a retirement or a fraud resignation). The feed only carries the item codes, not the filing text.
+#
+#   severity   0 = administrative (ignored for severity)  1 = minor  2 = notable  3 = serious
+#   lean       adverse   the item is bad news for the stock far more often than not        -> card direction DOWN
+#              unknown   can go either way; the card says the company is affected (WATCH)  -> no direction, never tracked
+#              neutral   routine
+#   confidence heuristic card confidence when the item is the deciding one
+#   horizon    immediate | intraday | swing
+
+[items."1.01"]
+label = "Entry into a Material Definitive Agreement"
+severity = 2
+lean = "unknown"
+confidence = 0.50
+horizon = "intraday"
+why = "A material contract was signed; whether it helps depends on its terms, which the feed does not carry."
+
+[items."1.02"]
+label = "Termination of a Material Definitive Agreement"
+severity = 2
+lean = "unknown"
+confidence = 0.50
+horizon = "intraday"
+why = "A material contract ended; adverse if it was a key customer or financing, neutral if it is a replacement or expiry."
+
+[items."1.03"]
+label = "Bankruptcy or Receivership"
+severity = 3
+lean = "adverse"
+confidence = 0.80
+horizon = "immediate"
+why = "A bankruptcy or receivership filing usually wipes out most equity value; creditors and suppliers are exposed."
+
+[items."1.04"]
+label = "Mine Safety - Reporting of Shutdowns and Patterns of Violations"
+severity = 1
+lean = "unknown"
+confidence = 0.40
+horizon = "intraday"
+why = "A mine safety shutdown or violation pattern can interrupt production."
+
+[items."1.05"]
+label = "Material Cybersecurity Incidents"
+severity = 2
+lean = "unknown"
+confidence = 0.50
+horizon = "intraday"
+why = "A material cyber incident; the cost and operational impact are not stated in the item list."
+
+[items."2.01"]
+label = "Completion of Acquisition or Disposition of Assets"
+severity = 2
+lean = "unknown"
+confidence = 0.50
+horizon = "intraday"
+why = "A deal closed; the price reaction was usually set when it was announced."
+
+[items."2.02"]
+label = "Results of Operations and Financial Condition"
+severity = 2
+lean = "unknown"
+confidence = 0.50
+horizon = "immediate"
+why = "Earnings were released; the direction depends on the numbers versus expectations, which the feed does not carry."
+
+[items."2.03"]
+label = "Creation of a Direct Financial Obligation"
+severity = 1
+lean = "neutral"
+confidence = 0.40
+horizon = "swing"
+why = "New debt or an off-balance-sheet obligation was created."
+
+[items."2.04"]
+label = "Triggering Events That Accelerate or Increase a Direct Financial Obligation"
+severity = 3
+lean = "adverse"
+confidence = 0.70
+horizon = "immediate"
+why = "A covenant breach or default event can accelerate debt repayment: a liquidity warning."
+
+[items."2.05"]
+label = "Costs Associated with Exit or Disposal Activities"
+severity = 2
+lean = "unknown"
+confidence = 0.45
+horizon = "intraday"
+why = "Restructuring or exit costs; markets sometimes cheer the cost cutting and sometimes read it as weakness."
+
+[items."2.06"]
+label = "Material Impairments"
+severity = 2
+lean = "adverse"
+confidence = 0.60
+horizon = "intraday"
+why = "An impairment writes down asset values and signals the earlier outlook was too optimistic."
+
+[items."3.01"]
+label = "Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard"
+severity = 3
+lean = "adverse"
+confidence = 0.75
+horizon = "immediate"
+why = "A delisting notice forces some holders to sell and signals financial or compliance trouble."
+
+[items."3.02"]
+label = "Unregistered Sales of Equity Securities"
+severity = 1
+lean = "unknown"
+confidence = 0.40
+horizon = "intraday"
+why = "Shares were issued privately; often dilutive."
+
+[items."3.03"]
+label = "Material Modification to Rights of Security Holders"
+severity = 1
+lean = "unknown"
+confidence = 0.40
+horizon = "swing"
+why = "The rights of shareholders changed."
+
+[items."4.01"]
+label = "Changes in Registrant's Certifying Accountant"
+severity = 2
+lean = "unknown"
+confidence = 0.45
+horizon = "intraday"
+why = "The auditor changed; it is a warning sign when it comes with a disagreement, which the feed does not show."
+
+[items."4.02"]
+label = "Non-Reliance on Previously Issued Financial Statements or a Related Audit Report"
+severity = 3
+lean = "adverse"
+confidence = 0.80
+horizon = "immediate"
+why = "A restatement: previously reported financials can no longer be relied on, which hits credibility and often triggers more scrutiny."
+
+[items."5.01"]
+label = "Changes in Control of Registrant"
+severity = 2
+lean = "unknown"
+confidence = 0.50
+horizon = "intraday"
+why = "Control of the company changed hands."
+
+[items."5.02"]
+label = "Departure of Directors or Certain Officers; Election of Directors; Appointment of Certain Officers"
+severity = 2
+lean = "unknown"
+confidence = 0.45
+horizon = "intraday"
+why = "A senior officer or director left or was appointed; a sudden CEO or CFO exit is usually received badly, a planned succession is not, and the feed does not say which."
+
+[items."5.03"]
+label = "Amendments to Articles of Incorporation or Bylaws; Change in Fiscal Year"
+severity = 1
+lean = "neutral"
+confidence = 0.30
+horizon = "swing"
+why = "Corporate documents were amended."
+
+[items."5.04"]
+label = "Temporary Suspension of Trading Under Registrant's Employee Benefit Plans"
+severity = 1
+lean = "neutral"
+confidence = 0.30
+horizon = "swing"
+why = "A blackout period for employee plan trading."
+
+[items."5.05"]
+label = "Amendments to the Registrant's Code of Ethics, or Waiver of a Provision of the Code of Ethics"
+severity = 1
+lean = "neutral"
+confidence = 0.30
+horizon = "swing"
+why = "The code of ethics was amended or waived."
+
+[items."5.06"]
+label = "Change in Shell Company Status"
+severity = 1
+lean = "unknown"
+confidence = 0.35
+horizon = "swing"
+why = "The company stopped or started being a shell company."
+
+[items."5.07"]
+label = "Submission of Matters to a Vote of Security Holders"
+severity = 1
+lean = "neutral"
+confidence = 0.30
+horizon = "swing"
+why = "Shareholder vote results."
+
+[items."5.08"]
+label = "Shareholder Director Nominations"
+severity = 1
+lean = "neutral"
+confidence = 0.30
+horizon = "swing"
+why = "The nomination window for director candidates opened."
+
+[items."7.01"]
+label = "Regulation FD Disclosure"
+severity = 0
+lean = "neutral"
+confidence = 0.30
+horizon = "intraday"
+why = "Voluntary disclosure, often a presentation or press release."
+
+[items."8.01"]
+label = "Other Events"
+severity = 1
+lean = "unknown"
+confidence = 0.35
+horizon = "intraday"
+why = "Anything the company chose to report; the item list says nothing about its content."
+
+[items."9.01"]
+label = "Financial Statements and Exhibits"
+severity = 0
+lean = "neutral"
+confidence = 0.0
+horizon = "swing"
+why = "Exhibits attached to another item."

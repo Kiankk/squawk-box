@@ -103,6 +103,15 @@ read from the environment are edited in the file.
 
 The impact playbook that drives the rules path lives in `squawkbox/data/macro_playbook.toml` (see ARCHITECTURE.md).
 
+### Watchlists and filings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SQUAWK_WATCHLIST_FILE` | `watchlist.json` next to the database | JSON watchlist (`tickers`, `companies`, `themes`); read at startup and rewritten by `PUT /api/watchlist`. |
+| `SQUAWK_FILINGS` | `1` | `0` stops classifying SEC 8-K items and resolving tickers (8-Ks then appear as plain `SEC_FILING` headlines). |
+| `SQUAWK_FILINGS_MIN_SEVERITY` | `3` | An 8-K for a ticker that is not on a watchlist needs this item severity (1-3) to make a card; watchlisted tickers always do. |
+| `SQUAWK_TICKER_CACHE_HOURS` | `24` | Age after which the cached SEC `company_tickers.json` is downloaded again. |
+
 ### Subscriber API
 
 | Variable | Default | Meaning |

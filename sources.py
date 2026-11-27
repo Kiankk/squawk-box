@@ -56,6 +56,7 @@ class Source:
     tier: str = "normal"
     fast_interval: Optional[float] = None
     stagger: int = 1
+    filings: bool = False                # SEC EDGAR 8-K feed: classify items and resolve the ticker (filings.py)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -125,7 +126,7 @@ def _build_sources() -> List[Source]:
                "&owner=include&count=40&search_text=&start=0&output=atom",
                poll_interval=30, reliability=0.70, group="SEC_EDGAR", user_agent="bot",
                category_hint="SEC_FILING", passthrough_priority=1, force_category=True,
-               title_prefix="SEC 8-K: "),
+               title_prefix="SEC ", filings=True),
 
         # ─── Financial press ─────────────────────────────────
         Source("cnbc_top", "CNBC - Top News", _CNBC.format(id=100003114),

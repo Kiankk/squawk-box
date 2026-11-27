@@ -3,7 +3,7 @@
 Glue between the pipeline and the card engine: decides when a card is produced, persists every card event,
 and fans events out to listeners (WebSocket, track recorder, subscribers, alerts).
 
-  on_headline(h)       fast path, no LLM: retraction / contradiction check, then DATA_RELEASE cards
+  on_headline(h)       fast path, no LLM: retraction / contradiction check, then DATA_RELEASE, 8-K and watchlist cards
   on_signal(h, signal) slow path: LLM card when the model named assets, the playbook rules card otherwise
 
 An event is {"seq", "type": "card" | "card_update", "ts_ms", "card": {...}}. `seq` is the SQLite autoincrement of
@@ -93,6 +93,8 @@ class CardService:
                     if rel.get("duplicate") or not rel.get("actionable"):
                         continue
                     events += await self.publish_card(sc.release_card(rel, h, self.cfg))
+                if not events and (getattr(h, "filing", None) or getattr(h, "watchlist_hits", None)):
+                    events += await self.publish_card(sc.entity_card(h, self.cfg))
         except Exception as e:
             logger.warning(f"Card fast path failed for {getattr(h, 'id', '?')}: {e}")
         return events
