@@ -539,6 +539,7 @@ class BinanceExecutor(BaseExecutor):
             self.exchange.set_sandbox_mode(True)
         self._ready = False
         self._balance_ok = False
+        self._hedged = False            # account is in hedge (dual-side) position mode
         self._last_init_attempt = float("-inf")
         self._init_retry_sec = 15.0
         self._markets_loaded = False
@@ -615,12 +616,19 @@ class BinanceExecutor(BaseExecutor):
             return f"notional ${amount * price:,.2f} below the minimum ${min_cost:,.2f}"
         return None
 
+    def _mode_params(self, direction: str, closing: bool) -> dict:
+        """One-way mode: exits are reduceOnly. Hedge mode rejects reduceOnly; the order must name its
+        positionSide instead (which already scopes an exit to that side)."""
+        if self._hedged:
+            return {'positionSide': direction}
+        return {'reduceOnly': True} if closing else {}
+
     async def _place_protective(self, symbol: str, direction: str, amount: float, order_type: str, stop_price: float):
         """Reduce-only stop/take-profit market order. Returns the order id."""
         order = await self.exchange.create_order(
             symbol, order_type, self._side(direction, closing=True), amount, None,
-            {'stopPrice': self._to_precision_price(symbol, stop_price), 'reduceOnly': True,
-             'workingType': 'MARK_PRICE'},
+            {'stopPrice': self._to_precision_price(symbol, stop_price), 'workingType': 'MARK_PRICE',
+             **self._mode_params(direction, closing=True)},
         )
         return order.get('id')
 
@@ -643,7 +651,8 @@ class BinanceExecutor(BaseExecutor):
     async def _flatten(self, symbol: str, direction: str, amount: float) -> Optional[dict]:
         """Reduce-only market close of `amount`. Raises on exchange errors."""
         return await self.exchange.create_order(
-            symbol, 'market', self._side(direction, closing=True), amount, None, {'reduceOnly': True})
+            symbol, 'market', self._side(direction, closing=True), amount, None,
+            self._mode_params(direction, closing=True))
 
     # ─── startup reconciliation ───────────────────────────────
 
@@ -667,6 +676,7 @@ class BinanceExecutor(BaseExecutor):
         self._last_init_attempt = time.monotonic()
         try:
             await self._ensure_markets()
+            self._hedged = await self._detect_hedge_mode()
             if not await self._refresh_equity(initial=not self._balance_ok):
                 raise RuntimeError("balance could not be fetched")
             self._balance_ok = True
@@ -677,6 +687,18 @@ class BinanceExecutor(BaseExecutor):
                         f"{len(self.positions)} open position(s)")
         except Exception as e:
             logger.error(f"Binance initialisation failed ({type(e).__name__}: {e}); will retry on next use")
+
+    async def _detect_hedge_mode(self) -> bool:
+        """True when the account uses hedge (dual-side) positions. Raises on exchange errors, so a failed
+        detection keeps the executor not-ready rather than guessing and sending rejected orders."""
+        fetch = getattr(self.exchange, 'fetch_position_mode', None)
+        if fetch is None:
+            return False
+        mode = await fetch()
+        hedged = bool((mode or {}).get('hedged'))
+        if hedged:
+            logger.warning("Binance account is in HEDGE position mode: orders carry positionSide instead of reduceOnly")
+        return hedged
 
     async def _refresh_equity(self, initial: bool = False) -> bool:
         """Read the USDT balance. Returns True only when a real balance was obtained."""
@@ -767,7 +789,10 @@ class BinanceExecutor(BaseExecutor):
         try:
             for o in await self.exchange.fetch_open_orders(pos.symbol, None, None, _ALGO_PARAMS):
                 otype = str(o.get('type') or '').upper().replace(' ', '_')
-                reduce = o.get('reduceOnly') or (o.get('info') or {}).get('reduceOnly') in (True, 'true')
+                info = o.get('info') or {}
+                reduce = o.get('reduceOnly') or info.get('reduceOnly') in (True, 'true')
+                if self._hedged:                                    # no reduceOnly in hedge mode: match the side
+                    reduce = str(info.get('positionSide') or '').upper() == pos.direction
                 if not reduce:
                     continue
                 if otype.startswith('STOP') and ids["sl"] is None:
@@ -815,10 +840,22 @@ class BinanceExecutor(BaseExecutor):
             entry_side = self._side(signal.direction)
             order = await self.exchange.create_order(
                 symbol, 'market', entry_side, amount, None,
-                {'newClientOrderId': f"sqb{uuid.uuid4().hex[:20]}"},
+                {'newClientOrderId': f"sqb{uuid.uuid4().hex[:20]}", **self._mode_params(signal.direction, closing=False)},
             )
             if _num(order.get('filled')) <= 0 and order.get('id'):
                 order = await self.exchange.fetch_order(order['id'], symbol)
+            if str(order.get('status')) not in ('closed', 'filled') and order.get('id') and _num(order.get('filled')) > 0:
+                # Partial entry fill: stop the remainder from filling later (unprotected), then re-read the
+                # final filled size so the stop / target cover exactly what we hold.
+                await self._cancel_quiet(symbol, order.get('id'), algo=False)
+                try:
+                    final = await self.exchange.fetch_order(order['id'], symbol)
+                    if _num(final.get('filled')) >= _num(order.get('filled')):
+                        order = final
+                except Exception as e:
+                    logger.warning(f"Binance: could not re-read partially filled entry {order.get('id')}: {e}")
+                logger.warning(f"Binance: partial entry fill on {symbol}: {order.get('filled')}/{amount}; "
+                               f"remainder cancelled")
             filled = _num(order.get('filled'))
             if filled <= 0:
                 await self._cancel_quiet(symbol, order.get('id'), algo=False)

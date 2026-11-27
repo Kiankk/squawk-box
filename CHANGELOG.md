@@ -28,6 +28,9 @@ All notable changes to this project are documented here. The format follows
 - **Backtest stale fills.** A fill is skipped (`stale_entry_bar` counter) when the next bar opens more than
   `max_entry_gap_bars` (default 3, `--max-entry-gap-bars`) bar-intervals after headline + latency. The docs now state
   that max drawdown is measured on realised closes only.
+- **Binance hedge mode and partial fills.** Position mode is detected at init: in hedge mode orders carry `positionSide`
+  instead of the rejected `reduceOnly`. A partially filled entry has its remainder cancelled and the stop/target sized
+  to the filled quantity.
 
 ## [2.2.0]
 

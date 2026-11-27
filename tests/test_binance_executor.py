@@ -26,6 +26,7 @@ class FakeExchange:
         self.fail = {}                             # key -> Exception raised by that call
         self.fail_types = {}                       # order type -> Exception
         self.preset_positions = []                 # for reconcile tests
+        self.hedged = False                        # account position mode
         self._n = 0
         self.closed = False
 
@@ -58,6 +59,10 @@ class FakeExchange:
         self._maybe("create_order")
         if type_ in self.fail_types:
             raise self.fail_types[type_]
+        if self.hedged and ("reduceOnly" in params or "positionSide" not in params):
+            raise Exception("binanceusdm -4061 Order's position side does not match user's setting / reduceOnly not allowed")
+        if not self.hedged and "positionSide" in params:
+            raise Exception("binanceusdm -4061 positionSide sent in one-way mode")
         self._n += 1
         oid = f"o{self._n}"
         self.created.append({"id": oid, "symbol": symbol, "type": type_, "side": side, "amount": float(amount),
@@ -120,6 +125,10 @@ class FakeExchange:
         self._maybe("fetch_open_orders")
         want = bool((params or {}).get("trigger"))
         return [dict(o) for o in self.open_orders.values() if bool(o.get("algo")) == want]
+
+    async def fetch_position_mode(self, symbol=None, params=None):
+        self._maybe("fetch_position_mode")
+        return {"hedged": self.hedged, "info": {"dualSidePosition": self.hedged}}
 
     async def close(self):
         self.closed = True
@@ -633,3 +642,54 @@ async def test_unverified_start_equity_is_not_persisted():
         assert m._day_start_equity == 2500.0
     finally:
         smm.get_db = orig
+
+
+# ═══ hedge mode and partial entry fills ═══════════════════════════
+
+async def test_hedge_mode_orders_use_position_side_instead_of_reduce_only(env):
+    ex, fake = make(env)
+    fake.hedged = True
+    pos = await ex.execute_signal(tsig())
+    assert pos is not None
+    assert all("reduceOnly" not in c["params"] and c["params"]["positionSide"] == "LONG" for c in fake.created)
+    assert await ex.close_position(pos.id, "MANUAL") is not None
+    assert fake.contracts == 0
+    assert all(c["params"].get("positionSide") == "LONG" for c in fake.created)
+
+
+async def test_hedge_mode_detection_failure_blocks_entries(env):
+    ex, fake = make(env)
+    fake.fail["fetch_position_mode"] = RuntimeError("down")
+    assert await ex.execute_signal(tsig()) is None and fake.created == []
+
+
+async def test_one_way_mode_still_uses_reduce_only(env):
+    ex, fake = make(env)
+    await ex.execute_signal(tsig())
+    stops = [c for c in fake.created if c["type"] != "market"]
+    assert stops and all(c["params"]["reduceOnly"] is True and "positionSide" not in c["params"] for c in stops)
+
+
+async def test_partial_entry_fill_cancels_remainder_and_protects_filled_size(env):
+    ex, fake = make(env)
+    orig = fake.create_order
+
+    async def partial(symbol, type_, side, amount, price=None, params=None):
+        params = params or {}
+        if type_ != "market" or params.get("reduceOnly"):
+            return await orig(symbol, type_, side, amount, price, params)
+        fake._n += 1
+        oid = f"p{fake._n}"
+        half = float(amount) / 2
+        fake.contracts += half
+        fake.entry = fake.price
+        fake.open_orders[oid] = {"id": oid, "status": "open", "type": "market", "filled": half, "algo": False,
+                                 "average": fake.price, "symbol": symbol}
+        return {"id": oid, "status": "open", "filled": half, "remaining": half, "average": fake.price}
+
+    fake.create_order = partial
+    pos = await ex.execute_signal(tsig(usd=1000.0))
+    assert pos is not None and pos.quantity == pytest.approx(5.0)               # 10 requested, 5 filled
+    assert any(o.startswith("p") for o in fake.cancelled)                        # remainder cancelled
+    stops = [c for c in fake.created if c["type"] in ("STOP_MARKET", "TAKE_PROFIT_MARKET")]
+    assert stops and all(c["amount"] == pytest.approx(5.0) for c in stops)
