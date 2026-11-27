@@ -544,3 +544,38 @@ async def test_concurrent_publishes_reach_listeners_in_seq_order(tmp_path):
     await asyncio.gather(*(service.publish_card(c) for c in cards))
     await db.close()
     assert len(seen) >= 10 and seen == sorted(seen) and len(seen) == len(set(seen))
+
+
+def test_retraction_marker_ignores_market_corrections_and_loose_words():
+    for text in ("S&P 500 slide into correction territory as yields rise",
+                 "Nasdaq enters correction after a 10% drop from its high",
+                 "Stocks correction deepens as Treasury yields climb",
+                 "Fed official seeks clarification on bank capital rules",
+                 "Court rules the false advertising case can proceed",
+                 "Oil bears say a correction is overdue",
+                 "Fake news detector startup raises funding"):
+        assert not sc.has_retraction_marker(text), text
+    assert not sc.has_retraction_marker("Trump calls the report fake news")                     # anyone can call it fake
+    assert sc.has_retraction_marker("White House says report is fake news", official=True)
+
+
+def test_real_retractions_still_retract():
+    for text in ("White House denies Trump to impose 25% tariffs on EU imports",
+                 "Reuters issues correction to earlier report on OPEC output",
+                 "Correction: Fed's Waller did not say rates are too high",
+                 "Treasury corrects its report on Japan holdings",
+                 "Trump walks back tariff threat",
+                 "Fed spokesman: report of an emergency cut is not true",
+                 "Ministry says reports of a rate hike are false",
+                 "Company retracts earnings warning",
+                 "The report was corrected after a typo"):
+        assert sc.has_retraction_marker(text), text
+
+
+def test_market_correction_headline_does_not_invalidate_a_card():
+    eng = sc.CardEngine(CFG)
+    a = make("S&P 500 futures slide as Treasury yields rise", "a", T0, [("ES", "DOWN")], reliability=0.6)
+    eng.add(a)
+    assert eng.process_headline("S&P 500 slide into correction territory as Treasury yields rise", "x", "Reuters", 0.95,
+                                now_ms=T0 + 60_000) == []
+    assert a.status == "active"

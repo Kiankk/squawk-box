@@ -209,7 +209,7 @@ direction on one of the same assets is listed in `conflicts` on both cards (the 
 **Corrections and denials.** Every published headline is checked against active cards still inside their invalidation
 window (`SQUAWK_CARD_INVALIDATION_WINDOW_MIN`). Same story means at least 60% token containment of the smaller headline and
 at least two shared non-generic tokens (retraction words ignored; "Fed", "rates", "market" and similar never link two
-headlines alone). A retraction marker (denies, corrects, walks back, not true, ...) from a source with reliability >= 0.7 or at least the card's
+headlines alone). A retraction marker (denies, issues a correction or corrects its report, walks back, not true, ...; a market "correction" is not one, and "fake news" counts only from an official source) from a source with reliability >= 0.7 or at least the card's
 invalidates it; a headline with opposite polarity (the dedup negation / antonym guards) and no marker invalidates it only
 from a source at least as reliable as the card's. A weaker source is recorded under `challenges`. An invalidated card keeps
 its place with a red banner and an alert on the dashboard and the webhooks; a headline that invalidated a card never becomes a

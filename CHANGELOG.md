@@ -97,6 +97,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Retraction detection was too broad.** "Correction" (a market correction), "clarif...", "false" and "fake" retracted any matching
+  card. Retraction now needs correction-of-a-report phrasing ("issues a correction", "corrects its report", "Correction: ..."),
+  clarification of remarks, "report is false", and so on; "fake news" counts only from an official source.
 - **Max concurrent streams could be bypassed.** The stream slot was counted only when the response generator started, so concurrent
   requests all passed the limit check. The slot is now reserved synchronously in the handler and released by the generator or, if it
   never starts, by the response's cleanup task.

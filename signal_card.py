@@ -300,9 +300,21 @@ def get_playbook() -> Playbook:
 
 RETRACTION = re.compile(
     r"\b(?:den(?:y|ies|ied|ying)|denial|retract\w*|walks?\s+back|walked\s+back|backtracks?|backpedal\w*|"
-    r"corrects?|corrected|correction|clarif\w+|not\s+true|false(?:ly)?|fake|hoax|debunk\w*|refut\w+|"
-    r"(?:dismiss\w+|rejects?)\s+(?:the\s+)?(?:reports?|rumou?rs?|claims?)|rumou?rs?\s+(?:are\s+|is\s+)?(?:false|untrue)|"
-    r"no\s+plans?\s+to|misreport\w*|erroneous\w*|in\s+error)\b", re.I)
+    # a correction OF A REPORT, not a market correction: "issues a correction", "corrects its report", "Correction: ..."
+    r"issues?\s+(?:a\s+)?correction|corrects?\s+(?:(?:its|the|an?|his|her|their|earlier|previous|prior)\s+)*"
+    r"(?:report|statement|story|headline|comments?|remarks?|figures?|data)|"
+    r"(?:report|story|statement|headline|figures?|data)\s+(?:was|were|has\s+been|have\s+been)\s+corrected|"
+    r"clarif(?:y|ies|ied)\s+(?:(?:his|her|its|their|the|earlier|previous|prior)\s+)+(?:comments?|remarks?|statements?)|"
+    r"not\s+true|(?:report|story|claim|rumou?r|news)s?(?:\s+of\s+[\w\s]{1,40}?)?\s+(?:is|are|was|were)\s+(?:false|untrue|fake)|false\s+(?:reports?|claims?|alarm)|"
+    r"falsely\s+(?:reported|claimed)|hoax|debunk\w*|refut\w+|"
+    r"(?:dismiss\w*|rejects?)\s+(?:the\s+)?(?:reports?|rumou?rs?|claims?)|rumou?rs?\s+(?:are\s+|is\s+)?(?:false|untrue)|"
+    r"no\s+plans?\s+to|misreport\w*|erroneous\w*|in\s+error)\b|^\s*correction\s*[:\u2014-]", re.I)
+
+# "fake news" retracts only when the denier is official: anyone can call a story fake.
+FAKE_NEWS = re.compile(r"\bfake\s+news\b", re.I)
+_OFFICIAL_SOURCE = re.compile(
+    r"white\s+house|federal\s+reserve|\bfed\|treasury|\bbls\|\bbea\|\becb\|\bboj\|\bpboc\|ministry|"
+    r"central\s+bank|government|commission|sec\b|department|press\s+office|official", re.I)
 
 # Words that carry no story identity: sharing only these never links two headlines.
 _GENERIC = frozenset("""
@@ -334,8 +346,14 @@ def _different_figures(a_title: str, b_title: str) -> bool:
     return bool(a and b and not (a & b))
 
 
-def has_retraction_marker(title: str) -> bool:
-    return bool(RETRACTION.search(title or ""))
+def has_retraction_marker(title: str, official: bool = False) -> bool:
+    """Does the headline withdraw or deny a report? `official`: the speaker is an official source (allows "fake news")."""
+    title = title or ""
+    return bool(RETRACTION.search(title)) or (official and bool(FAKE_NEWS.search(title)))
+
+
+def is_official_source(label: str, reliability: float = 0.0) -> bool:
+    return reliability >= 0.9 or bool(_OFFICIAL_SOURCE.search(label or ""))
 
 
 def story_overlap(a_title: str, b_title: str) -> Tuple[float, int]:
@@ -818,7 +836,7 @@ class CardEngine:
         """
         now_ms = self._clock() * 1000.0 if now_ms is None else now_ms
         events: List[Event] = []
-        marker = has_retraction_marker(title)
+        marker = has_retraction_marker(title, is_official_source(source_label, reliability))
         norm = dedup.normalize(title)
         for card in list(self._cards.values()):
             if card.status != "active" or card.headline_id == headline_id and headline_id:
