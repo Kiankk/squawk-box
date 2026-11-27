@@ -111,3 +111,30 @@ def test_analyze_text_and_helpers():
     assert analyze_text("nothing") is None
     assert match_categories("") == []
     assert extract_tickers("Buy $NVDA and $TSLA now") == ["NVDA", "TSLA"]
+
+
+# ═══ commodity / crypto price moves are not "inflation" ════════════
+
+import pytest as _pytest
+
+from rules_signal import rules_signal as _rules_signal
+
+
+@_pytest.mark.parametrize("headline,inst,direction", [
+    ("Oil prices surge", "OIL", "LONG"),
+    ("Gold prices surge", "GOLD", "LONG"),
+    ("Bitcoin price surges as ETF inflows grow", "BTC", "LONG"),
+    ("Oil prices plunge", "OIL", "SHORT"),
+    ("Gold prices fall", "GOLD", "SHORT"),
+    ("Crude prices jump 5% as OPEC cuts output", "OIL", "LONG"),
+])
+def test_price_moves_follow_the_instrument_not_the_inflation_lexicon(headline, inst, direction):
+    sig = _rules_signal(headline)
+    assert (sig.instrument, sig.direction) == (inst, direction)
+
+
+def test_inflation_surge_is_still_bearish():
+    from filters import sentiment_score
+    assert sentiment_score("Inflation surges to 4%") < 0
+    assert sentiment_score("Consumer prices accelerate in May") < 0
+    assert sentiment_score("Inflation cools more than expected") > 0

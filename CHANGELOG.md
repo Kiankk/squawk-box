@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
   yield `NO_TRADE`; values in (1, 100] are read as percentages; there is no default-to-BTC or substring matching.
 - **Daily rollover.** `on_trade_opened`, `on_trade_closed` and `adopt_position` roll the UTC day first, so a close
   just after midnight is booked on the new day instead of being wiped by the next reset (also fixes the backtest).
+- **Rules sentiment.** Bare `prices` no longer counts as an inflation word, so "Oil prices surge" / "Gold prices surge" are
+  LONG for that instrument instead of SHORT (consumer/producer/import/retail prices still count as inflation).
 
 ## [2.2.0]
 
