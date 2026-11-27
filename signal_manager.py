@@ -224,6 +224,13 @@ class SignalManager:
             "signal_source": llm_signal.signal_source,
         })
 
+        # Alert webhooks (queue only; can never block or fail the trading path)
+        try:
+            from notifier import get_notifier
+            get_notifier().notify_signal(llm_signal)
+        except Exception as e:
+            logger.debug(f"alert enqueue failed: {e}")
+
         # ─── Gate 1: Master kill switch ──────────────────────
         if not self._trading_enabled:
             self._reject("TRADING_DISABLED", llm_signal.headline_text)

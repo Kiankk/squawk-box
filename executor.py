@@ -97,7 +97,12 @@ class BaseExecutor(ABC):
         self._trade_callbacks.append(callback)
 
     async def _notify(self, event_type: str, data: dict):
-        """Notify all registered callbacks."""
+        """Notify all registered callbacks, then queue an alert (non-blocking, never raises)."""
+        try:
+            from notifier import get_notifier
+            get_notifier().notify_trade(event_type, data)
+        except Exception as e:
+            logger.debug(f"alert enqueue failed: {e}")
         for cb in self._trade_callbacks:
             try:
                 await cb(event_type, data)
@@ -237,6 +242,7 @@ class PaperExecutor(BaseExecutor):
                 "action": "OPEN",
                 "position": position.to_dict(),
                 "signal": signal.to_dict(),
+                "paper": True,
             })
 
             return position

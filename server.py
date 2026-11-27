@@ -627,6 +627,12 @@ async def _startup():
     _spawn(execution_loop(_executor), 'execution_loop')                 # Signals → Trades
     _spawn(price_monitor_loop(_executor), 'price_monitor')             # SL/TP monitoring
 
+    # ─── Alert webhooks (Discord / Slack / Telegram bot) ─────
+    from notifier import get_notifier
+    notifier = get_notifier()
+    await notifier.start()
+    logger.info(f"Notifier: {', '.join(notifier.channels) if notifier.enabled else 'disabled (no webhook configured)'}")
+
     # ─── Optional: Telegram ──────────────────────────────────
     api_id = (os.getenv('TG_API_ID') or '').strip()
     api_hash = (os.getenv('TG_API_HASH') or '').strip()
@@ -681,6 +687,10 @@ async def _shutdown():
     import llm_engine
     import price_feed
     import database
+    import notifier as notifier_mod
+    if notifier_mod._notifier is not None:
+        await _safe("notifier", notifier_mod._notifier.stop())
+    notifier_mod.reset_notifier()
     if llm_engine._engine_instance:
         await _safe("llm", llm_engine._engine_instance.stop())
     if price_feed._feed_instance:
