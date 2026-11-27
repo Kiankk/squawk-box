@@ -22,6 +22,7 @@ dependencies = [
     "aiosqlite>=0.19.0",
     "ollama>=0.4.0",
     "ccxt>=4.5.37",
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
@@ -34,7 +35,7 @@ squawkbox = "squawkbox.cli:main"
 # explicitly. Install with `pip install -e .` so server.py can find the static/ dashboard files.
 [tool.setuptools]
 py-modules = [
-    "card_service", "database", "dedup", "econ_calendar", "executor", "filings", "filters", "ingestion", "latency", "llm_engine", "llm_providers", "notifier",
+    "card_service", "briefing", "database", "dedup", "econ_calendar", "executor", "filings", "filters", "ingestion", "latency", "llm_engine", "llm_providers", "notifier",
     "polling", "price_feed", "rules_signal", "server", "signal_card", "signal_manager", "sources", "subscriber_api", "subscribers", "surprise", "track_record", "trading_config", "tts_engine", "watchlist", "webhooks",
 ]
 packages = ["squawkbox", "backtest"]

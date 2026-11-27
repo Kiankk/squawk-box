@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Daily briefing.** `python -m squawkbox briefing` (and `GET /api/briefing`) builds a pre-market digest: the top cards of the last
+  16 hours with thesis and invalidation, cards withdrawn since, upcoming high-impact calendar events and yesterday's track record
+  (sample sizes and the "insufficient data" flag included), as Markdown, HTML or JSON. `--send` delivers it through the Discord, Slack
+  and Telegram channels, and `SQUAWK_BRIEFING=1` does so on a schedule (`SQUAWK_BRIEFING_TIME`, `SQUAWK_BRIEFING_TZ`,
+  `SQUAWK_BRIEFING_DAYS`) with restart-safe once-a-day delivery. Adds the `tzdata` dependency for Windows.
+
 - **Watchlists and SEC 8-K intelligence.** A watchlist of tickers, companies and themes (JSON file plus `GET/PUT /api/watchlist`, and
   per-subscriber terms via `PUT /api/v1/watchlist`) raises the priority of matching headlines, lets uncategorised ones through (never
   noise) and produces a card for the matched tickers. The EDGAR 8-K feed is now classified by item code (`form8k_items.toml`: 1.01,

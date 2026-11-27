@@ -29,6 +29,7 @@ from ingestion import (
 )
 import econ_calendar
 import latency
+import briefing
 import filings
 import signal_card
 import subscriber_api
@@ -279,6 +280,27 @@ async def get_track_record(include_invalidated: bool = True, since_ms: Optional[
     assets are excluded and counted under `coverage`. See track_record.py for the method.
     """
     return JSONResponse(await track_recorder.report(include_invalidated=include_invalidated, since_ms=since_ms))
+
+
+@app.get("/api/briefing")
+async def get_briefing(format: str = "md", hours: Optional[float] = None, top: Optional[int] = None):
+    """The pre-market briefing on demand: `format` md (default), html or json. See briefing.py."""
+    if format not in ("md", "html", "json"):
+        raise HTTPException(status_code=422, detail="format must be md, html or json")
+    try:
+        bcfg = briefing.BriefingConfig.from_env()
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    db = await get_db()
+    data = await briefing.build(db, bcfg, calendar=econ_calendar.get_calendar(), top=None if top is None else max(1, min(50, top)),
+                                lookback_hours=None if hours is None else max(1.0, min(72.0, hours)))
+    if format == "json":
+        return JSONResponse(data)
+    if format == "html":
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse(briefing.render_html(data))
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse(briefing.render_markdown(data), media_type="text/markdown; charset=utf-8")
 
 
 @app.get("/api/watchlist")
@@ -911,6 +933,19 @@ async def _startup():
     else:
         logger.info("Economic calendar: disabled (SQUAWK_CALENDAR=0)")
     card_service.add_listener(_card_listener)
+    try:
+        bcfg = briefing.BriefingConfig.from_env()
+        if bcfg.enabled:
+            async def _deliver(markdown: str, _data: dict):
+                from notifier import get_notifier
+                n = get_notifier().notify_briefing(markdown)
+                logger.info(f"Briefing queued as {n} message(s)" if n else "Briefing built; no alert channel configured")
+
+            sched = briefing.BriefingScheduler(lambda: get_db(), bcfg, _deliver, lambda: econ_calendar.get_calendar())
+            _spawn(sched.run(), 'briefing')
+            logger.info(f"✓ Briefing: daily {bcfg.at.strftime('%H:%M')} {bcfg.tz} ({','.join(bcfg.days)})")
+    except ValueError as e:
+        logger.error(f"Briefing disabled: {e}")
     subscriber_api.state.db_getter = lambda: get_db()
     watchlist_mod.set_current(watchlist_mod.Watchlist.load())
     subscriber_api.state.on_watchlist_change = _refresh_subscriber_watchlists

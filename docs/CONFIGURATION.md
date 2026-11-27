@@ -103,6 +103,17 @@ read from the environment are edited in the file.
 
 The impact playbook that drives the rules path lives in `squawkbox/data/macro_playbook.toml` (see ARCHITECTURE.md).
 
+### Daily briefing
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SQUAWK_BRIEFING` | `0` | `1` sends the briefing through the alert channels (Discord, Slack, Telegram bot) on the schedule below. `python -m squawkbox briefing` and `GET /api/briefing` work regardless. |
+| `SQUAWK_BRIEFING_TIME` | `07:30` | Local time (`HH:MM`) in `SQUAWK_BRIEFING_TZ`. |
+| `SQUAWK_BRIEFING_TZ` | `America/New_York` | IANA time zone of the schedule and of "yesterday" in the track-record section. Needs the `tzdata` package on Windows (a dependency). |
+| `SQUAWK_BRIEFING_DAYS` | `mon,tue,wed,thu,fri` | Days it is sent: names or ranges such as `mon-fri` or `sun,mon-thu`. |
+| `SQUAWK_BRIEFING_LOOKBACK_HOURS` | `16` | How far back the top-cards section looks (1-72). |
+| `SQUAWK_BRIEFING_TOP` | `10` | How many cards the top-cards section shows (1-50). |
+
 ### Watchlists and filings
 
 | Variable | Default | Meaning |
@@ -205,6 +216,7 @@ instrument into `BinanceExecutor`; by default only BTC (`BTC/USDT:USDT`) and ETH
 | `python -m squawkbox doctor [--offline] [--all-feeds] [--json]` | Validate configuration and connectivity; exit code 1 on failure. |
 | `python -m squawkbox backtest ...` | See [BACKTESTING.md](BACKTESTING.md). |
 | `python -m squawkbox export ...` | Dump `trading.db` signals to the replay format. |
+| `python -m squawkbox briefing [--hours N] [--top N] [--tz TZ] [--format md|html|json] [--out FILE] [--send] [--fetch-calendar]` | The daily briefing, printed or written to a file; `--send` also delivers it through the alert channels. |
 | `python -m squawkbox keys create|list|revoke|webhook|plans` | Subscriber API keys and webhooks; see [SUBSCRIBER_API.md](SUBSCRIBER_API.md). |
 | `python -m squawkbox healthcheck` | Exit 0 when `/api/health` answers 200 (Docker `HEALTHCHECK`). |
 | `squawkbox ...` | Same commands after `pip install -e .`. |

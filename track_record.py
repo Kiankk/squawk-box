@@ -133,12 +133,12 @@ def _group(rows: List[dict], key: Callable[[dict], str]) -> Dict[str, Dict[str, 
 
 
 def build_report(rows: List[dict], coverage: dict, include_invalidated: bool = True, since_ms: Optional[float] = None,
-                 now_ms: Optional[float] = None) -> dict:
+                 now_ms: Optional[float] = None, until_ms: Optional[float] = None) -> dict:
     """The GET /api/track-record body from resolved sample rows and the leg coverage counts."""
     now_ms = time.time() * 1000.0 if now_ms is None else now_ms
     return {
         "as_of_ms": now_ms, "min_samples": MIN_SAMPLES, "horizons_min": list(HORIZONS_MIN),
-        "include_invalidated": include_invalidated, "since_ms": since_ms,
+        "include_invalidated": include_invalidated, "since_ms": since_ms, "until_ms": until_ms,
         "overall": _group(rows, lambda r: "all").get("all") or {str(h): summarize([]) for h in HORIZONS_MIN},
         "by_category": _group(rows, lambda r: r.get("category") or "unknown"),
         "by_source": _group(rows, lambda r: r.get("source") or "unknown"),
@@ -288,7 +288,9 @@ class TrackRecorder:
                 logger.warning(f"Track recorder tick failed: {e}")
             await asyncio.sleep(interval_sec)
 
-    async def report(self, include_invalidated: bool = True, since_ms: Optional[float] = None) -> dict:
+    async def report(self, include_invalidated: bool = True, since_ms: Optional[float] = None,
+                     until_ms: Optional[float] = None) -> dict:
         db = await self._get_db()
-        rows = await db.track_sample_rows(since_ms, include_invalidated)
-        return build_report(rows, await db.track_coverage(since_ms), include_invalidated, since_ms, self._clock() * 1000.0)
+        rows = await db.track_sample_rows(since_ms, include_invalidated, until_ms)
+        return build_report(rows, await db.track_coverage(since_ms, until_ms), include_invalidated, since_ms,
+                            self._clock() * 1000.0, until_ms)

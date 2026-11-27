@@ -11,6 +11,7 @@ commands:
   doctor     validate config and connectivity      (--offline, --all-feeds, --json)
   backtest   replay headlines over historical prices (see docs/BACKTESTING.md)
   export     dump recorded signals from trading.db to the backtest replay format
+  briefing   pre-market digest of cards, calendar and yesterday's track record (--format md|html|json, --send)
   keys       create, list and revoke subscriber API keys; set webhooks (see docs/SUBSCRIBER_API.md)
   healthcheck  exit 0 when GET /api/health answers 200 (used by the Docker HEALTHCHECK)
   version    print the version
@@ -48,6 +49,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if cmd == "export":
         from backtest.export import main as export_main
         return export_main(rest)
+    if cmd == "briefing":
+        from briefing import main as briefing_main
+        return briefing_main(rest)
     if cmd == "keys":
         from squawkbox.keys_cli import main as keys_main
         return keys_main(rest)

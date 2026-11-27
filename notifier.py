@@ -166,6 +166,10 @@ def format_message(event: dict, style: str) -> str:
     elif kind == "card_invalidated":
         lines = [f"{b('CARD INVALIDATED')}  {event.get('reason', '')}", _clean(event.get("headline", "")),
                  "By: " + _clean(event.get("by", ""), 240)]
+    elif kind == "briefing":
+        text = _MENTION.sub(lambda m: "@\u200b" + m.group(1), str(event.get("text", "")))
+        limit = _MAX_LEN.get(style, 1900)
+        return text if len(text) <= limit else text[: limit - 1] + "…"
     elif kind == "trade_open":
         mode = " (paper)" if event.get("paper") else ""
         lines = [
@@ -356,6 +360,32 @@ class Notifier:
         except Exception as e:
             logger.debug(f"notify_card failed: {e}")
             return False
+
+    def notify_briefing(self, text: str, chunk: int = 1800) -> int:
+        """Queue a Markdown briefing as messages of at most `chunk` characters, split at paragraph breaks. Returns messages queued."""
+        try:
+            if not self.enabled:
+                return 0
+            parts, cur = [], ""
+            for para in str(text).split("\n\n"):
+                while len(para) > chunk:
+                    cut = para.rfind("\n", 0, chunk)
+                    cut = cut if cut > chunk // 2 else chunk
+                    if cur:
+                        parts.append(cur)
+                        cur = ""
+                    parts.append(para[:cut])
+                    para = para[cut:].lstrip("\n")
+                if len(cur) + len(para) + 2 > chunk and cur:
+                    parts.append(cur)
+                    cur = ""
+                cur = f"{cur}\n\n{para}" if cur else para
+            if cur:
+                parts.append(cur)
+            return sum(1 for p in parts if self.enqueue({"kind": "briefing", "text": p}))
+        except Exception as e:
+            logger.debug(f"notify_briefing failed: {e}")
+            return 0
 
     def notify_trade(self, event_type: str, data: dict) -> bool:
         """Queue an alert for an executor event ("trade_executed" / "trade_closed")."""

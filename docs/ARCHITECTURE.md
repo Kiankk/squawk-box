@@ -86,6 +86,7 @@ flowchart LR
 | `track_record.py` | Prices every card leg at +1/+5/+15/+60 min from free 1-minute bars (no lookahead, unpriced assets excluded) and aggregates hit rate, mean and median return with sample sizes. |
 | `subscribers.py`, `subscriber_api.py`, `webhooks.py` | Paid API: hashed keys, plans and entitlements, rate limits, `/api/v1` polling and SSE, signed webhooks. |
 | `filings.py`, `watchlist.py` | SEC 8-K item classification and CIK -> ticker map; operator and subscriber watchlists that boost priority and make entity cards. |
+| `briefing.py` | Daily pre-market digest (top cards, calendar, yesterday's track record) as Markdown / HTML / JSON, CLI, `GET /api/briefing` and an optional scheduled delivery through the alert channels. |
 | `rules_signal.py` | Deterministic signal from the filter output. Pure function: same input, same output. Used as the live fallback and as the default backtest signal. |
 | `signal_manager.py` | The risk brain. Twelve sequential gates, position sizing by confidence tier, SL/TP derivation, daily counters persisted per UTC day. Accepts an injectable clock so the backtester runs the identical code on simulated time. |
 | `executor.py` | `PaperExecutor` (simulated) and `BinanceExecutor` (ccxt). Shared pure helpers `compute_sl_tp` and `ratchet_trailing_stop`. |
@@ -95,7 +96,7 @@ flowchart LR
 | `server.py` | FastAPI app: dashboard, REST, WebSocket, lifespan startup/shutdown of every background task. |
 | `price_feed.py` | Live prices (Binance public API for crypto, Yahoo for the rest) for the paper executor. |
 | `backtest/` | Offline replay engine, metrics, report writers, exporter. See [BACKTESTING.md](BACKTESTING.md). |
-| `squawkbox/` | CLI: `run`, `doctor`, `backtest`, `export`, `keys`, `healthcheck`, `version`; the playbook data file. |
+| `squawkbox/` | CLI: `run`, `doctor`, `backtest`, `export`, `keys`, `briefing`, `healthcheck`, `version`; the playbook and 8-K item data files. |
 
 ## Economic calendar and release bursts
 
@@ -304,6 +305,25 @@ contact. Where a CIK has several tickers the first (primary class) wins. An unre
 >= `SQUAWK_FILINGS_MIN_SEVERITY` (default 3: the feed is mostly routine paperwork from thousands of companies). The headline becomes
 `SEC 8-K COMPANY (TICKER): Item 3.01 ...`, `category=SEC_FILING`, priority raised by severity. Ticker legs are priced through Yahoo for the
 track record; `WATCH` legs are not tracked.
+
+## Daily briefing
+
+`briefing.py` builds a pre-market digest and renders it as Markdown, HTML or JSON from the same data:
+
+* **Top cards** of the look-back window (`SQUAWK_BRIEFING_LOOKBACK_HOURS`, default 16 h), ranked by `confidence + 0.1 for a
+  DATA_RELEASE + 0.03 per extra confirming source (max 3)`, with assets, thesis, what would make the card wrong, source and conflicts.
+  Cards withdrawn since (retracted or contradicted) are listed separately.
+* **Upcoming high-impact calendar events** for the next 24 h, from `econ_calendar` (the cached weekly calendar; the CLI loads it from
+  SQLite and `--fetch-calendar` refreshes it). A missing or stale (> 12 h) calendar is reported as such, not hidden.
+* **Yesterday's track record**: the previous calendar day in `SQUAWK_BRIEFING_TZ` ([00:00, 24:00) local), every horizon with sample size,
+  hit rate and interval, and the "insufficient data (<30)" flag, which one day of cards will almost always carry.
+
+`python -m squawkbox briefing [--format md|html|json] [--out FILE] [--send]` prints or writes it (`--send` queues the Markdown through
+the Discord, Slack and Telegram channels, split at paragraph breaks to fit their message limits); `GET /api/briefing` serves it.
+With `SQUAWK_BRIEFING=1` the server delivers it at `SQUAWK_BRIEFING_TIME` in `SQUAWK_BRIEFING_TZ` on `SQUAWK_BRIEFING_DAYS`.
+`BriefingScheduler` sleeps in 30 s steps toward the next local run time (`zoneinfo`, so 07:30 stays 07:30 across daylight saving) and records
+the last delivered day in the `kv_cache` table, so a restart neither repeats nor skips a day; a delivery that raises is not marked sent.
+All dynamic text in the HTML is escaped.
 
 ## Fast path and slow path
 

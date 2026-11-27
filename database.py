@@ -325,8 +325,10 @@ class TradingDatabase:
                 (card_id, asset))
         await self._db.commit()
 
-    async def track_sample_rows(self, since_ms: Optional[float] = None, include_invalidated: bool = True) -> List[dict]:
-        """One row per resolved (card, asset, horizon) return, joined with the card's grouping fields."""
+    async def track_sample_rows(self, since_ms: Optional[float] = None, include_invalidated: bool = True,
+                                until_ms: Optional[float] = None) -> List[dict]:
+        """One row per resolved (card, asset, horizon) return, joined with the card's grouping fields.
+        `since_ms` / `until_ms` bound the cards' signal time: [since, until)."""
         sql = """
             SELECT r.card_id, r.asset, r.horizon_min, r.ret_pct, l.category, l.source, l.origin, l.confidence,
                    l.conviction, l.direction, l.signal_ms, c.status AS card_status
@@ -338,22 +340,29 @@ class TradingDatabase:
         if since_ms is not None:
             sql += " AND l.signal_ms >= ?"
             args.append(since_ms)
+        if until_ms is not None:
+            sql += " AND l.signal_ms < ?"
+            args.append(until_ms)
         if not include_invalidated:
             sql += " AND COALESCE(c.status, 'active') != 'invalidated'"
         cur = await self._db.execute(sql, args)
         return [dict(r) for r in await cur.fetchall()]
 
-    async def track_coverage(self, since_ms: Optional[float] = None) -> dict:
-        args = [since_ms] if since_ms is not None else []
-        where = " WHERE signal_ms >= ?" if since_ms is not None else ""
+    async def track_coverage(self, since_ms: Optional[float] = None, until_ms: Optional[float] = None) -> dict:
+        conds, args = [], []
+        if since_ms is not None:
+            conds.append("signal_ms >= ?")
+            args.append(since_ms)
+        if until_ms is not None:
+            conds.append("signal_ms < ?")
+            args.append(until_ms)
+        where = (" WHERE " + " AND ".join(conds)) if conds else ""
         cur = await self._db.execute(f"SELECT status, COUNT(*) FROM track_legs{where} GROUP BY status", args)
         by_status = {r[0]: r[1] for r in await cur.fetchall()}
-        cur = await self._db.execute(
-            f"SELECT COUNT(DISTINCT card_id) FROM track_legs{where}", args)
+        cur = await self._db.execute(f"SELECT COUNT(DISTINCT card_id) FROM track_legs{where}", args)
         cards = (await cur.fetchone())[0]
-        cur = await self._db.execute(
-            f"SELECT asset, COUNT(*) FROM track_legs{where}{' AND' if where else ' WHERE'} status = 'unpriced' GROUP BY asset",
-            args)
+        extra = (" AND" if where else " WHERE") + " status = 'unpriced'"
+        cur = await self._db.execute(f"SELECT asset, COUNT(*) FROM track_legs{where}{extra} GROUP BY asset", args)
         unpriced = {r[0]: r[1] for r in await cur.fetchall()}
         return {"cards": cards, "legs": by_status, "unpriced_assets": unpriced}
 
